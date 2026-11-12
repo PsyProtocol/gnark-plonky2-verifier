@@ -9,10 +9,51 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/zilong-dai/gnark/backend"
 	"github.com/zilong-dai/gnark/frontend"
+	"github.com/zilong-dai/gnark/frontend/cs/r1cs"
 	"github.com/zilong-dai/gnark/frontend/cs/scs"
 	"github.com/zilong-dai/gnark/profile"
 	"github.com/zilong-dai/gnark/test"
 )
+
+type canonicalAddCircuit struct {
+	A, B, Sum frontend.Variable
+}
+
+func (c *canonicalAddCircuit) Define(api frontend.API) error {
+	chip := New(api)
+	result := chip.Add(NewVariable(c.A), NewVariable(c.B))
+	api.AssertIsEqual(result.Limb, c.Sum)
+	return nil
+}
+
+func TestCanonicalAddBoundaries(t *testing.T) {
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &canonicalAddCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	max := new(big.Int).Sub(MODULUS, big.NewInt(1))
+	values := []*big.Int{big.NewInt(0), big.NewInt(1), max}
+	for _, a := range values {
+		for _, b := range values {
+			sum := new(big.Int).Add(a, b)
+			sum.Mod(sum, MODULUS)
+			witness, err := frontend.NewWitness(&canonicalAddCircuit{A: a, B: b, Sum: sum}, ecc.BN254.ScalarField())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ccs.IsSolved(witness); err != nil {
+				t.Errorf("%s + %s: %v", a, b, err)
+			}
+		}
+	}
+	witness, err := frontend.NewWitness(&canonicalAddCircuit{A: max, B: 1, Sum: 1}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ccs.IsSolved(witness); err == nil {
+		t.Fatal("accepted an incorrect modular sum")
+	}
+}
 
 type TestGoldilocksRangeCheckCircuit struct {
 	X frontend.Variable

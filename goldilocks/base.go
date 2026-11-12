@@ -160,7 +160,16 @@ func New(api frontend.API) *Chip {
 
 // Adds two goldilocks field elements and returns a value within the goldilocks field.
 func (p *Chip) Add(a Variable, b Variable) Variable {
-	return p.MulAdd(a, NewVariable(1), b)
+	// Canonical operands satisfy a+b < 2*MODULUS, so the quotient is a bit.
+	result, err := p.api.Compiler().NewHint(MulAddHint, 2, a.Limb, 1, b.Limb)
+	if err != nil {
+		panic(err)
+	}
+	quotient, remainder := result[0], NewVariable(result[1])
+	p.api.AssertIsBoolean(quotient)
+	p.RangeCheck(remainder)
+	p.api.AssertIsEqual(p.api.Add(a.Limb, b.Limb), p.api.Add(p.api.Mul(quotient, MODULUS), remainder.Limb))
+	return remainder
 }
 
 // Adds two goldilocks field elements and returns a value that may not be within the goldilocks field
