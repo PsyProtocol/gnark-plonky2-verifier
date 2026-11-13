@@ -115,6 +115,7 @@ func (c *CRVerifierCircuit) Define(api frontend.API) error {
 		}
 	} else {
 		allBytes = legacyInputBytes(api, c.OriginalPublicInputs)
+		verifierChip.VerifyBooleanPublicInputs(c.Proof, c.OriginalPublicInputs, c.VerifierOnlyCircuitData)
 	}
 
 	keccak.Write(allBytes)
@@ -134,10 +135,6 @@ func (c *CRVerifierCircuit) Define(api frontend.API) error {
 
 	api.AssertIsEqual(c.PublicInputs[0], hi)
 	api.AssertIsEqual(c.PublicInputs[1], lo)
-
-	if c.CommonCircuitData.PublicInputEncoding == "" {
-		verifierChip.Verify(c.Proof, c.OriginalPublicInputs, c.VerifierOnlyCircuitData)
-	}
 
 	return nil
 }
@@ -489,9 +486,18 @@ func Setup(circuit *CRVerifierCircuit, keystore_path string) (*constraint.Constr
 func setup(circuit *CRVerifierCircuit, keystore_path string, phase1Path string) (*constraint.ConstraintSystem, *groth16_bn254.ProvingKey, *groth16_bn254.VerifyingKey, error) {
 	prepCircuitsMu.Lock()
 	if phase1Path != "" {
-		if _, ok := prepCircuits[keystore_path]; ok { prepCircuitsMu.Unlock(); return nil, nil, nil, fmt.Errorf("Phase1 setup requires a fresh keystore path") }
+		if _, ok := prepCircuits[keystore_path]; ok {
+			prepCircuitsMu.Unlock()
+			return nil, nil, nil, fmt.Errorf("Phase1 setup requires a fresh keystore path")
+		}
 		for _, name := range []string{CIRCUIT_PATH, PK_PATH, VK_PATH} {
-			if _, err := os.Stat(filepath.Join(keystore_path, name)); err == nil { prepCircuitsMu.Unlock(); return nil, nil, nil, fmt.Errorf("Phase1 setup requires a fresh keystore path: %s exists", name) } else if !os.IsNotExist(err) { prepCircuitsMu.Unlock(); return nil, nil, nil, err }
+			if _, err := os.Stat(filepath.Join(keystore_path, name)); err == nil {
+				prepCircuitsMu.Unlock()
+				return nil, nil, nil, fmt.Errorf("Phase1 setup requires a fresh keystore path: %s exists", name)
+			} else if !os.IsNotExist(err) {
+				prepCircuitsMu.Unlock()
+				return nil, nil, nil, err
+			}
 		}
 	}
 	if c, ok := prepCircuits[keystore_path]; ok && c.CCS != nil && c.PKey != nil && c.VKey != nil {
