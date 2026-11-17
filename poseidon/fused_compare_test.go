@@ -34,11 +34,11 @@ func (c *fusedComparison) Define(api frontend.API) error {
 
 func TestFusedPoseidonBounds(t *testing.T) {
 	p := new(big.Int).Set(gl.MODULUS)
-	inputMax := new(big.Int).Sub(new(big.Int).Mul(p, big.NewInt(265)), big.NewInt(1))
+	inputMax := new(big.Int).Sub(new(big.Int).Mul(p, big.NewInt(266)), big.NewInt(1))
 	cubicMax := new(big.Int).Exp(inputMax, big.NewInt(3), nil)
 	q3 := new(big.Int).Div(new(big.Int).Set(cubicMax), p)
-	canonicalMax := new(big.Int).Sub(p, big.NewInt(1))
-	seventhMax := new(big.Int).Mul(inputMax, new(big.Int).Mul(canonicalMax, canonicalMax))
+	remainderMax := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 64), big.NewInt(1))
+	seventhMax := new(big.Int).Mul(inputMax, new(big.Int).Mul(remainderMax, remainderMax))
 	q7 := new(big.Int).Div(new(big.Int).Set(seventhMax), p)
 	if q3.BitLen() > 153 || q7.BitLen() > 137 {
 		t.Fatalf("S-box quotient bounds: x^3=%d bits, x^7=%d bits", q3.BitLen(), q7.BitLen())
@@ -52,7 +52,7 @@ func TestFusedPoseidonBounds(t *testing.T) {
 	if paddedMax.Cmp(host) >= 0 {
 		t.Fatal("padded S-box quotient can wrap the host field")
 	}
-	// The partial-round initial matrix combines 11 inputs below 265p
+	// The partial-round initial matrix combines 11 inputs below 266p
 	// against uint64 coefficients; their quotient must fit in 80 bits.
 	coefficientMax := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 64), big.NewInt(1))
 	initialMax := new(big.Int).Mul(inputMax, coefficientMax)

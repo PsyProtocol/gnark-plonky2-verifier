@@ -102,10 +102,12 @@ func (c *GoldilocksChip) fullRoundsLazy(state GoldilocksState, roundCounter *int
 			// the reduced partial-round output), so the first S-box input is
 			// below 2p and admits tighter quotient bounds.
 			for j := range state {
-				state[j] = c.sBoxMonomialFirstRound(state[j])
+				state[j] = c.sBoxMonomialFirstRound64(state[j])
 			}
 		} else {
-			state = c.sBoxLayer(state)
+			for j := range state {
+				state[j] = c.sBoxMonomialLazy64(state[j])
+			}
 		}
 		state = c.mdsLayerLazy(state)
 		*roundCounter += 1
@@ -122,7 +124,7 @@ func (c *GoldilocksChip) partialRounds(state GoldilocksState, roundCounter *int)
 
 	for i := 0; i < N_PARTIAL_ROUNDS; i++ {
 		if i == 0 {
-			// The initial matrix may leave this lane below 265p.
+			// The initial matrix may leave this lane below 266p.
 			state[0] = c.sBoxMonomial(state[0])
 		} else {
 			// Every preceding fast MDS round reduces lane zero to [0, p).
@@ -185,9 +187,18 @@ func (c *GoldilocksChip) sBoxMonomialCanonical(x gl.Variable) gl.Variable {
 }
 
 func (c *GoldilocksChip) sBoxMonomialWithBounds(x gl.Variable, canonical bool) gl.Variable {
-	// A lazy MDS row is below 264p; adding a canonical constant gives x <
-	// 265p. The x^3 quotient is < 265^3*p^2 < 2^153. After reducing x^3,
-	// the x^7 quotient is < 265*p^2 < 2^137. The commitment-checker bounds
+	return c.sBoxMonomialWithOutputBound(x, canonical, false)
+}
+
+func (c *GoldilocksChip) sBoxMonomialLazy64(x gl.Variable) gl.Variable {
+	return c.sBoxMonomialWithOutputBound(x, false, true)
+}
+
+func (c *GoldilocksChip) sBoxMonomialWithOutputBound(x gl.Variable, canonical, output64 bool) gl.Variable {
+	// A full-round MDS row is below 264*2^64; adding a canonical
+	// constant gives x < 266p. The x^3 quotient is below 2^153, and
+	// the x^7 quotient is below 2^137 even for a 64-bit cubic remainder.
+	// The commitment-checker bounds
 	// below require a host field larger than 2^224.
 	if c.api.Compiler().FieldBitLen() < 225 {
 		panic("Poseidon S-box bounds require a host field larger than 2^224")
@@ -210,6 +221,9 @@ func (c *GoldilocksChip) sBoxMonomialWithBounds(x gl.Variable, canonical bool) g
 	x3 = c.gl.ReduceTo64Bits(x3, x3Bits)
 	x6 := c.gl.MulNoReduce(x3, x3)
 	x7 := c.gl.MulNoReduce(x, x6)
+	if output64 {
+		return c.gl.ReduceTo64Bits(x7, x7Bits)
+	}
 	return c.gl.ReduceWithMaxBits(x7, x7Bits)
 }
 
@@ -224,6 +238,14 @@ func (c *GoldilocksChip) SBoxMonomialExtension(x gl.QuadraticExtensionVariable) 
 // a canonical round constant). The x^3 quotient is below 8p² < 2^131 and the
 // x^7 quotient below 2p² < 2^129.
 func (c *GoldilocksChip) sBoxMonomialFirstRound(x gl.Variable) gl.Variable {
+	return c.sBoxMonomialFirstRoundOutput(x, false)
+}
+
+func (c *GoldilocksChip) sBoxMonomialFirstRound64(x gl.Variable) gl.Variable {
+	return c.sBoxMonomialFirstRoundOutput(x, true)
+}
+
+func (c *GoldilocksChip) sBoxMonomialFirstRoundOutput(x gl.Variable, output64 bool) gl.Variable {
 	if c.api.Compiler().FieldBitLen() < 225 {
 		panic("Poseidon S-box bounds require a host field larger than 2^224")
 	}
@@ -240,6 +262,9 @@ func (c *GoldilocksChip) sBoxMonomialFirstRound(x gl.Variable) gl.Variable {
 	x3 = c.gl.ReduceTo64Bits(x3, x3Bits)
 	x6 := c.gl.MulNoReduce(x3, x3)
 	x7 := c.gl.MulNoReduce(x, x6)
+	if output64 {
+		return c.gl.ReduceTo64Bits(x7, x7Bits)
+	}
 	return c.gl.ReduceWithMaxBits(x7, x7Bits)
 }
 
@@ -278,8 +303,8 @@ func (c *GoldilocksChip) mdsRowShfLazy(r int, v GoldilocksState) gl.Variable {
 	return res
 }
 
-// Every full-round MDS input is canonical. Each lazy output is therefore
-// below 264p, including the diagonal term; validate this compile-time bound.
+// Each full-round MDS input is below 2^64. Validate the coefficient sum;
+// each output is below 264*2^64 < 265p, including the diagonal term.
 func validateMdsCoefficients() {
 	if SPONGE_WIDTH != 12 || len(MDS_MATRIX_CIRC_VARS) != SPONGE_WIDTH || len(MDS_MATRIX_DIAG_VARS) != SPONGE_WIDTH {
 		panic("unexpected Poseidon MDS shape")
@@ -444,8 +469,8 @@ func (c *GoldilocksChip) mdsPartialLayerInit(state GoldilocksState) GoldilocksSt
 		}
 	}
 
-	// result[0] is below 265p. Each other entry is a sum of 11 products of
-	// elements below 265p and uint64 constants; its quotient is below 2^76.
+	// result[0] is below 266p. Each other entry is a sum of 11 products of
+	// elements below 266p and uint64 constants; its quotient is below 2^76.
 	for i := 1; i < 12; i++ {
 		result[i] = c.gl.ReduceWithBound(result[i], 76)
 	}
