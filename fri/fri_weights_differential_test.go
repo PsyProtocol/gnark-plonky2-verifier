@@ -228,11 +228,12 @@ func (f *Chip) computeEvaluationLegacy(
 
 	// Want `g^(arity - rev_x_index_within_coset)` as in the out-of-circuit version. Compute it
 	// as `(g^-1)^rev_x_index_within_coset`.
-	revXIndexWithinCosetBits := make([]frontend.Variable, len(xIndexWithinCosetBits))
-	for i := 0; i < len(xIndexWithinCosetBits); i++ {
-		revXIndexWithinCosetBits[len(xIndexWithinCosetBits)-1-i] = xIndexWithinCosetBits[i]
+	start := gl.One()
+	for i := len(xIndexWithinCosetBits) - 1; i >= 0; i-- {
+		factor := f.api.Select(xIndexWithinCosetBits[i], gInv.Uint64(), 1)
+		start = f.gl.Mul(start, gl.NewVariable(factor))
+		gInv.Square(&gInv)
 	}
-	start := f.expFromBitsConstBase(gInv, revXIndexWithinCosetBits)
 	cosetStart := f.gl.Mul(start, x)
 
 	xPoints := make([]gl.QuadraticExtensionVariable, len(evals))

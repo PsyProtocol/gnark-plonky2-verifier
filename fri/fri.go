@@ -156,42 +156,55 @@ func (f *Chip) verifyInitialProof(xIndexBits []frontend.Variable, proof *variabl
 	}
 }
 
-func (f *Chip) expFromBitsConstBase(
-	base goldilocks.Element,
-	exponentBits []frontend.Variable,
-) gl.Variable {
-	product := gl.One()
-	for i, bit := range exponentBits {
-		// Select between the canonical constants 1 and base^pow before
-		// multiplying, instead of reducing multiple intermediate products.
-		pow := int64(1 << i)
-		basePow := goldilocks.NewElement(0)
-		basePow.Exp(base, big.NewInt(pow))
-		factor := f.api.Select(bit, basePow.Uint64(), 1)
-		product = f.gl.Mul(product, gl.NewVariable(factor))
+// scaledExpFromBits computes scale * base^exponent in Goldilocks. Both
+// constants are known at compile time, and exponentBits is little-endian.
+func (f *Chip) scaledExpFromBits(scale, base goldilocks.Element, exponentBits []frontend.Variable) gl.Variable {
+	product := gl.NewVariable(scale.Uint64())
+	for offset := 0; offset < len(exponentBits); offset += 4 {
+		window := exponentBits[offset:min(offset+4, len(exponentBits))]
+		// Table entry j is base^(j * 2^offset) for the original base.
+		// Include the scale in the first table to avoid a field multiplication.
+		power := goldilocks.One()
+		if offset == 0 {
+			power = scale
+		}
+		var table [16]frontend.Variable
+		size := 1 << len(window)
+		for j := 0; j < size; j++ {
+			table[j] = power.Uint64()
+			power.Mul(&power, &base)
+		}
+		for len(window) >= 2 {
+			size /= 4
+			for j := 0; j < size; j++ {
+				i := 4 * j
+				table[j] = f.api.Lookup2(window[0], window[1], table[i], table[i+1], table[i+2], table[i+3])
+			}
+			window = window[2:]
+		}
+		if len(window) == 1 {
+			table[0] = f.api.Select(window[0], table[1], table[0])
+		}
+		factor := gl.NewVariable(table[0])
+		if offset == 0 {
+			product = factor
+		} else {
+			product = f.gl.Mul(product, factor)
+		}
+		for i := 0; i < 4; i++ {
+			base.Square(&base)
+		}
 	}
 	return product
 }
 
-func (f *Chip) calculateSubgroupX(
-	xIndexBits []frontend.Variable,
-	nLog uint64,
-) gl.Variable {
-	// Compute x from its index
-	// `subgroup_x` is `subgroup[x_index]`, i.e., the actual field element in the domain.
-	// OPTIMIZE - Make these as global values
-	g := gl.NewVariable(gl.MULTIPLICATIVE_GROUP_GENERATOR.Uint64())
-	base := gl.PrimitiveRootOfUnity(nLog)
-
-	// Create a reverse list of xIndexBits
-	xIndexBitsRev := make([]frontend.Variable, 0)
-	for i := len(xIndexBits) - 1; i >= 0; i-- {
-		xIndexBitsRev = append(xIndexBitsRev, xIndexBits[i])
+func (f *Chip) calculateSubgroupX(xIndexBits []frontend.Variable, nLog uint64) gl.Variable {
+	// The subgroup is enumerated in bit-reversed order on the generator coset.
+	reversed := make([]frontend.Variable, len(xIndexBits))
+	for i, bit := range xIndexBits {
+		reversed[len(reversed)-1-i] = bit
 	}
-
-	product := f.expFromBitsConstBase(base, xIndexBitsRev)
-
-	return f.gl.Mul(g, product)
+	return f.scaledExpFromBits(gl.MULTIPLICATIVE_GROUP_GENERATOR, gl.PrimitiveRootOfUnity(nLog), reversed)
 }
 
 // precomputeAlphaPowers returns 1, alpha, ..., alpha^maxExponent.
@@ -457,7 +470,7 @@ func (f *Chip) computeEvaluationChecked(
 	for i := 0; i < len(xIndexWithinCosetBits); i++ {
 		revXIndexWithinCosetBits[len(xIndexWithinCosetBits)-1-i] = xIndexWithinCosetBits[i]
 	}
-	start := f.expFromBitsConstBase(gInv, revXIndexWithinCosetBits)
+	start := f.scaledExpFromBits(goldilocks.One(), gInv, revXIndexWithinCosetBits)
 	cosetStart := f.gl.Mul(start, x)
 
 	if arity == 1 {

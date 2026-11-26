@@ -6,6 +6,7 @@ import (
 
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark-crypto/field/goldilocks"
 	"github.com/zilong-dai/gnark/backend/groth16"
 	"github.com/zilong-dai/gnark/frontend"
 	"github.com/zilong-dai/gnark/frontend/cs/r1cs"
@@ -18,7 +19,7 @@ type subgroupExponentCircuit struct {
 
 func (c *subgroupExponentCircuit) Define(api frontend.API) error {
 	f := &Chip{api: api, gl: gl.New(api)}
-	result := f.expFromBitsConstBase(gl.PrimitiveRootOfUnity(16), c.Bits[:])
+	result := f.scaledExpFromBits(goldilocks.One(), gl.PrimitiveRootOfUnity(16), c.Bits[:])
 	api.AssertIsEqual(result.Limb, c.Expected)
 	return nil
 }
@@ -75,5 +76,51 @@ func TestSubgroupExponent(t *testing.T) {
 	}
 	if err := groth16.Verify(proof, vk, public); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Check the generator coset and bit order for every possible tail width.
+type subgroupPointCircuit struct {
+	Bits   [9]frontend.Variable
+	Points [10]frontend.Variable
+}
+
+func (c *subgroupPointCircuit) Define(api frontend.API) error {
+	f := &Chip{api: api, gl: gl.New(api)}
+	for width, expected := range c.Points {
+		point := f.calculateSubgroupX(c.Bits[:width], 16)
+		api.AssertIsEqual(point.Limb, expected)
+	}
+	return nil
+}
+
+func TestSubgroupPointWindowTails(t *testing.T) {
+	t.Setenv("USE_BIT_DECOMPOSITION_RANGE_CHECK", "true")
+	field := ecc.BN254.ScalarField()
+	cs, err := frontend.Compile(field, r1cs.NewBuilder, &subgroupPointCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := gl.PrimitiveRootOfUnity(16)
+	for index := 0; index < 512; index++ {
+		var assignment subgroupPointCircuit
+		exponent := int64(0)
+		assignment.Points[0] = gl.MULTIPLICATIVE_GROUP_GENERATOR.Uint64()
+		for i := range assignment.Bits {
+			bit := int64(index >> i & 1)
+			assignment.Bits[i] = bit
+			exponent = 2*exponent + bit
+			var point goldilocks.Element
+			point.Exp(root, big.NewInt(exponent))
+			point.Mul(&point, &gl.MULTIPLICATIVE_GROUP_GENERATOR)
+			assignment.Points[i+1] = point.Uint64()
+		}
+		witness, err := frontend.NewWitness(&assignment, field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cs.IsSolved(witness); err != nil {
+			t.Fatalf("index %d: %v", index, err)
+		}
 	}
 }
