@@ -2,12 +2,9 @@ use plonky2::field::goldilocks_field::GoldilocksField;
 use plonky2::plonk::circuit_data::CircuitData;
 use plonky2::plonk::config::PoseidonGoldilocksConfig;
 use plonky2::plonk::proof::ProofWithPublicInputs;
-use plonky2x::backend::wrapper::wrap::WrappedCircuit;
-use plonky2x::frontend::builder::CircuitBuilder as WrapperBuilder;
-use plonky2x::prelude::DefaultParameters;
 use serde_json::to_string as json;
 
-use crate::parameters::Groth16WrapperParameters;
+mod wrapper;
 
 pub mod parameters;
 
@@ -31,12 +28,7 @@ pub fn wrap_plonky2_proof(
     id: &str,
 ) -> anyhow::Result<(String, String)> {
     circuit_data.verify(proof.clone())?;
-    let wrapper_builder = WrapperBuilder::<DefaultParameters, D>::new();
-    let mut circuit = wrapper_builder.build();
-    circuit.data = circuit_data;
-    let wrapped_circuit =
-        WrappedCircuit::<DefaultParameters, Groth16WrapperParameters, D>::build(circuit);
-    let wrapped_proof = wrapped_circuit.prove(&proof)?;
+    let wrapped_proof = wrapper::prove(circuit_data, proof)?;
     if let Some(save_wrapped_data_path) = save_wrapped_data_path {
         wrapped_proof.save(save_wrapped_data_path)?;
     }
