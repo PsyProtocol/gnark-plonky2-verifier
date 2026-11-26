@@ -25,7 +25,7 @@ func (c *groupedHornerCircuit) Define(api frontend.API) error {
 	}
 	f := &Chip{api: api, gl: g}
 	polynomial := variables.PolynomialCoeffs{Coeffs: c.Coeffs}
-	g.AssertIsEqualExtension(f.finalPolyEvalGrouped(polynomial, c.Point), f.finalPolyEval(polynomial, c.Point.ToQuadraticExtension()))
+	g.AssertIsEqualExtension(g.ReduceWithBasePowers(polynomial.Coeffs, c.Point), f.finalPolyEval(polynomial, c.Point.ToQuadraticExtension()))
 	return nil
 }
 

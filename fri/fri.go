@@ -310,40 +310,6 @@ func (f *Chip) finalPolyEval(finalPoly variables.PolynomialCoeffs, point gl.Quad
 	return ret
 }
 
-// finalPolyEvalGrouped evaluates groups of four canonical coefficients at a
-// base field point, reducing acc*x⁴ + c₃x³ + c₂x² + c₁x + c₀ only once per
-// coefficient group.
-func (f *Chip) finalPolyEvalGrouped(finalPoly variables.PolynomialCoeffs, point gl.Variable) gl.QuadraticExtensionVariable {
-	if len(finalPoly.Coeffs) == 0 {
-		return gl.ZeroExtension()
-	}
-	if f.api.Compiler().FieldBitLen() < 145 {
-		panic("grouped Horner requires a host field larger than 2^144")
-	}
-	squared := f.gl.Mul(point, point)
-	cubed := f.gl.Mul(squared, point)
-	fourth := f.gl.Mul(squared, squared)
-	ret := gl.ZeroExtension()
-	for group := (len(finalPoly.Coeffs) - 1) / 4; group >= 0; group-- {
-		base := 4 * group
-		for j := range ret {
-			value := f.gl.MulAddNoReduce(ret[j], fourth, finalPoly.Coeffs[base][j])
-			if base+1 < len(finalPoly.Coeffs) {
-				value = f.gl.MulAddNoReduce(finalPoly.Coeffs[base+1][j], point, value)
-			}
-			if base+2 < len(finalPoly.Coeffs) {
-				value = f.gl.MulAddNoReduce(finalPoly.Coeffs[base+2][j], squared, value)
-			}
-			if base+3 < len(finalPoly.Coeffs) {
-				value = f.gl.MulAddNoReduce(finalPoly.Coeffs[base+3][j], cubed, value)
-			}
-			// The sum is below 4p²+p, so its quotient fits in 66 bits.
-			ret[j] = f.gl.ReduceWithBound(value, 66)
-		}
-	}
-	return ret
-}
-
 func (f *Chip) interpolateChecked(
 	x gl.QuadraticExtensionVariable,
 	xPoints []gl.QuadraticExtensionVariable,
@@ -659,7 +625,7 @@ func (f *Chip) verifyQueryRound(
 		xIndexBits = cosetIndexBits
 	}
 
-	finalPolyEval := f.finalPolyEvalGrouped(proof.FinalPoly, subgroupX)
+	finalPolyEval := f.gl.ReduceWithBasePowers(proof.FinalPoly.Coeffs, subgroupX)
 
 	f.gl.AssertIsEqual(oldEval[0], finalPolyEval[0])
 	f.gl.AssertIsEqual(oldEval[1], finalPolyEval[1])

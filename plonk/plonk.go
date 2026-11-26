@@ -204,15 +204,18 @@ func (p *PlonkChip) evalVanishingPoly(
 	vanishingTerms = append(vanishingTerms, constraintTerms...)
 
 	reducedValues := make([]gl.QuadraticExtensionVariable, p.commonData.Config.NumChallenges)
-	for i := uint64(0); i < p.commonData.Config.NumChallenges; i++ {
-		reducedValues[i] = gl.ZeroExtension()
-	}
-
-	// reverse iterate the vanishingPartialProductsTerms array
-	for i := len(vanishingTerms) - 1; i >= 0; i-- {
-		for j := uint64(0); j < p.commonData.Config.NumChallenges; j++ {
-			reducedValues[j] = scalarMulAddCanonical(glApi, reducedValues[j], proofChallenges.PlonkAlphas[j], vanishingTerms[i])
+	for i := range reducedValues {
+		alpha := proofChallenges.PlonkAlphas[i]
+		if p.api.Compiler().FieldBitLen() >= 145 {
+			reducedValues[i] = glApi.ReduceWithBasePowers(vanishingTerms, alpha)
+			continue
 		}
+		// Smaller host fields only accommodate the single-term product bound.
+		acc := gl.ZeroExtension()
+		for j := len(vanishingTerms) - 1; j >= 0; j-- {
+			acc = scalarMulAddCanonical(glApi, acc, alpha, vanishingTerms[j])
+		}
+		reducedValues[i] = acc
 	}
 
 	return reducedValues

@@ -210,6 +210,40 @@ func (p *Chip) ReduceWithPowers(
 	return sum
 }
 
+// ReduceWithBasePowers evaluates a polynomial with canonical extension coefficients at a
+// canonical base field point, reducing acc*x⁴ + c₃x³ + c₂x² + c₁x + c₀ only once per
+// coefficient group.
+func (p *Chip) ReduceWithBasePowers(coeffs []QuadraticExtensionVariable, point Variable) QuadraticExtensionVariable {
+	if len(coeffs) == 0 {
+		return ZeroExtension()
+	}
+	if p.api.Compiler().FieldBitLen() < 145 {
+		panic("grouped Horner requires a host field larger than 2^144")
+	}
+	squared := p.Mul(point, point)
+	cubed := p.Mul(squared, point)
+	fourth := p.Mul(squared, squared)
+	ret := ZeroExtension()
+	for group := (len(coeffs) - 1) / 4; group >= 0; group-- {
+		base := 4 * group
+		for j := range ret {
+			value := p.MulAddNoReduce(ret[j], fourth, coeffs[base][j])
+			if base+1 < len(coeffs) {
+				value = p.MulAddNoReduce(coeffs[base+1][j], point, value)
+			}
+			if base+2 < len(coeffs) {
+				value = p.MulAddNoReduce(coeffs[base+2][j], squared, value)
+			}
+			if base+3 < len(coeffs) {
+				value = p.MulAddNoReduce(coeffs[base+3][j], cubed, value)
+			}
+			// The sum is below 4p²+p, so its quotient fits in 66 bits.
+			ret[j] = p.ReduceWithBound(value, 66)
+		}
+	}
+	return ret
+}
+
 // Outputs whether the quadratic extension variable is zero.
 func (p *Chip) IsZero(x QuadraticExtensionVariable) frontend.Variable {
 	x0IsZero := p.api.IsZero(x[0].Limb)
