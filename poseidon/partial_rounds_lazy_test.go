@@ -224,9 +224,9 @@ func TestLazyPartialRoundGuardsRejectNonUint64Constants(t *testing.T) {
 		get  func() frontend.Variable
 		set  func(frontend.Variable)
 	}{
-		{"VS", func() frontend.Variable { return FAST_PARTIAL_ROUND_VS[0][0] }, func(x frontend.Variable) { FAST_PARTIAL_ROUND_VS[0][0] = x }},
-		{"weight", func() frontend.Variable { return FAST_PARTIAL_ROUND_W_HATS_VARS[0][0] }, func(x frontend.Variable) { FAST_PARTIAL_ROUND_W_HATS_VARS[0][0] = x }},
-		{"diagonal", func() frontend.Variable { return MDS0TO0_VAR }, func(x frontend.Variable) { MDS0TO0_VAR = x }},
+		{"constant", func() frontend.Variable { return ALL_ROUND_CONSTANTS[HALF_N_FULL_ROUNDS*SPONGE_WIDTH] }, func(x frontend.Variable) { ALL_ROUND_CONSTANTS[HALF_N_FULL_ROUNDS*SPONGE_WIDTH] = x }},
+		{"circulant", func() frontend.Variable { return MDS_MATRIX_CIRC_VARS[0] }, func(x frontend.Variable) { MDS_MATRIX_CIRC_VARS[0] = x }},
+		{"diagonal", func() frontend.Variable { return MDS_MATRIX_DIAG_VARS[0] }, func(x frontend.Variable) { MDS_MATRIX_DIAG_VARS[0] = x }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

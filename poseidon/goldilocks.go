@@ -16,8 +16,9 @@ type GoldilocksStateExtension = [SPONGE_WIDTH]gl.QuadraticExtensionVariable
 type GoldilocksHashOut = [POSEIDON_GL_HASH_SIZE]gl.Variable
 
 type GoldilocksChip struct {
-	api frontend.API `gnark:"-"`
-	gl  *gl.Chip     `gnark:"-"`
+	api         frontend.API      `gnark:"-"`
+	gl          *gl.Chip          `gnark:"-"`
+	partialPlan *partialRoundPlan `gnark:"-"`
 }
 
 func NewGoldilocksChip(api frontend.API) *GoldilocksChip {
@@ -115,54 +116,23 @@ func (c *GoldilocksChip) fullRoundsLazy(state GoldilocksState, roundCounter *int
 	return state
 }
 
-func (c *GoldilocksChip) partialRounds(state GoldilocksState, roundCounter *int) GoldilocksState {
-	if SPONGE_WIDTH != 12 || N_PARTIAL_ROUNDS != 22 || c.api.Compiler().FieldBitLen() < 225 {
-		panic("lazy Poseidon bounds require width 12, 22 rounds and a host field larger than 2^224")
-	}
-	state = c.partialFirstConstantLayer(state)
-	state = c.mdsPartialLayerInit(state)
-
-	for i := 0; i < N_PARTIAL_ROUNDS; i++ {
-		if i == 0 {
-			// The initial matrix may leave this lane below 266p.
-			state[0] = c.sBoxMonomial(state[0])
-		} else {
-			// Every preceding fast MDS round reduces lane zero to [0, p).
-			state[0] = c.sBoxMonomialCanonical(state[0])
-		}
-		state[0] = c.gl.AddNoReduce(state[0], canonicalRoundConstant(FAST_PARTIAL_ROUND_CONSTANTS[i]))
-		state = c.mdsPartialLayerFast(state, i)
-	}
-
-	// Lanes 1..11 start canonical and gain at most 22 products of a value
-	// below 2p and a uint64 coefficient. Each stays below 2^134, with a
-	// quotient below 2^71.
-	for i := 1; i < SPONGE_WIDTH; i++ {
-		state[i] = c.gl.ReduceWithBound(state[i], 71)
-	}
-
-	*roundCounter += N_PARTIAL_ROUNDS
-
-	return state
-}
-
 func (c *GoldilocksChip) constantLayer(state GoldilocksState, roundCounter *int) GoldilocksState {
 	for i := 0; i < 12; i++ {
 		if i < SPONGE_WIDTH {
 			roundConstant := ALL_ROUND_CONSTANTS[i+SPONGE_WIDTH*(*roundCounter)]
-			state[i] = c.gl.AddNoReduce(state[i], canonicalRoundConstant(roundConstant))
+			state[i] = c.gl.AddNoReduce(state[i], gl.NewVariable(canonicalRoundConstant(roundConstant)))
 		}
 	}
 	return state
 }
 
 // The lazy reductions below rely on every round constant being canonical.
-func canonicalRoundConstant(v frontend.Variable) gl.Variable {
+func canonicalRoundConstant(v frontend.Variable) uint64 {
 	constant, ok := v.(uint64)
 	if !ok || constant >= gl.MODULUS.Uint64() {
 		panic("Poseidon round constant must be a canonical uint64")
 	}
-	return gl.NewVariable(constant)
+	return constant
 }
 
 func (c *GoldilocksChip) ConstantLayerExtension(state GoldilocksStateExtension, roundCounter *int) GoldilocksStateExtension {
@@ -430,15 +400,6 @@ func (c *GoldilocksChip) MdsLayerExtension(state_ GoldilocksStateExtension) Gold
 	return result
 }
 
-func (c *GoldilocksChip) partialFirstConstantLayer(state GoldilocksState) GoldilocksState {
-	for i := 0; i < 12; i++ {
-		if i < SPONGE_WIDTH {
-			state[i] = c.gl.AddNoReduce(state[i], canonicalRoundConstant(FAST_PARTIAL_FIRST_ROUND_CONSTANT[i]))
-		}
-	}
-	return state
-}
-
 func (c *GoldilocksChip) PartialFirstConstantLayerExtension(state GoldilocksStateExtension) GoldilocksStateExtension {
 	for i := 0; i < 12; i++ {
 		if i < SPONGE_WIDTH {
@@ -448,34 +409,6 @@ func (c *GoldilocksChip) PartialFirstConstantLayerExtension(state GoldilocksStat
 		}
 	}
 	return state
-}
-
-func (c *GoldilocksChip) mdsPartialLayerInit(state GoldilocksState) GoldilocksState {
-	var result GoldilocksState
-	for i := 0; i < 12; i++ {
-		result[i] = gl.Zero()
-	}
-
-	result[0] = state[0]
-
-	for r := 1; r < 12; r++ {
-		if r < SPONGE_WIDTH {
-			for d := 1; d < 12; d++ {
-				if d < SPONGE_WIDTH {
-					t := FAST_PARTIAL_ROUND_INITIAL_MATRIX[r-1][d-1]
-					result[d] = c.gl.MulAddNoReduce(state[r], gl.NewVariable(t), result[d])
-				}
-			}
-		}
-	}
-
-	// result[0] is below 266p. Each other entry is a sum of 11 products of
-	// elements below 266p and uint64 constants; its quotient is below 2^76.
-	for i := 1; i < 12; i++ {
-		result[i] = c.gl.ReduceWithBound(result[i], 76)
-	}
-
-	return result
 }
 
 func (c *GoldilocksChip) MdsPartialLayerInitExtension(state GoldilocksStateExtension) GoldilocksStateExtension {
@@ -492,47 +425,6 @@ func (c *GoldilocksChip) MdsPartialLayerInitExtension(state GoldilocksStateExten
 			b = c.gl.MulAddNoReduce(state[r][1], coefficient, b)
 		}
 		result[d] = gl.NewQuadraticExtensionVariable(c.gl.ReduceWithMaxBits(a, 80), c.gl.ReduceWithMaxBits(b, 80))
-	}
-
-	return result
-}
-
-func (c *GoldilocksChip) mdsPartialLayerFast(state GoldilocksState, r int) GoldilocksState {
-	dSum := gl.Zero()
-	for i := 1; i < 12; i++ {
-		if i < SPONGE_WIDTH {
-			t := FAST_PARTIAL_ROUND_W_HATS_VARS[r][i-1]
-			if _, ok := t.(uint64); !ok {
-				panic("lazy partial-round weight must be a uint64 constant")
-			}
-			dSum = c.gl.MulAddNoReduce(state[i], gl.NewVariable(t), dSum)
-		}
-	}
-
-	if _, ok := MDS0TO0_VAR.(uint64); !ok {
-		panic("lazy partial-round diagonal must be a uint64 constant")
-	}
-	d := c.gl.MulAddNoReduce(state[0], gl.NewVariable(MDS0TO0_VAR), dSum)
-	// The 11 lazy lanes are each <2^134, and each coefficient is <2^64.
-	// The sum is <2^202, so the quotient is <2^139 and no host-field
-	// wraparound is possible (including quotient * Goldilocks modulus).
-	d = c.gl.ReduceWithBound(d, 139)
-
-	var result GoldilocksState
-	for i := 0; i < SPONGE_WIDTH; i++ {
-		result[i] = gl.NewVariable(0)
-	}
-
-	result[0] = d
-
-	for i := 1; i < 12; i++ {
-		if i < SPONGE_WIDTH {
-			t := FAST_PARTIAL_ROUND_VS[r][i-1]
-			if _, ok := t.(uint64); !ok {
-				panic("lazy partial-round coefficient must be a uint64 constant")
-			}
-			result[i] = c.gl.MulAddNoReduce(state[0], gl.NewVariable(t), state[i])
-		}
 	}
 
 	return result
