@@ -2,9 +2,9 @@ use plonky2::field::goldilocks_field::GoldilocksField;
 use plonky2::plonk::circuit_data::CircuitData;
 use plonky2::plonk::config::PoseidonGoldilocksConfig;
 use plonky2::plonk::proof::ProofWithPublicInputs;
-use serde_json::to_string as json;
 
 mod wrapper;
+pub use wrapper::{PackedOutput, PackedWrapper};
 
 pub mod parameters;
 
@@ -28,14 +28,14 @@ pub fn wrap_plonky2_proof(
     id: &str,
 ) -> anyhow::Result<(String, String)> {
     circuit_data.verify(proof.clone())?;
-    let wrapped_proof = wrapper::prove(circuit_data, proof)?;
+    let wrapped_proof = PackedWrapper::build(circuit_data)?.prove(proof)?;
     if let Some(save_wrapped_data_path) = save_wrapped_data_path {
         wrapped_proof.save(save_wrapped_data_path)?;
     }
     let (proof, vk) = gnark_plonky2_verifier_ffi::generate_groth16_proof(
-        &json(&wrapped_proof.common_data)?,
-        &json(&wrapped_proof.proof)?,
-        &json(&wrapped_proof.verifier_data)?,
+        &wrapped_proof.common_json()?,
+        &wrapped_proof.proof_json()?,
+        &wrapped_proof.verifier_json()?,
         id,
     );
     if proof.starts_with("error:") {
@@ -158,16 +158,19 @@ mod tests {
         println!("proof {}", g16_proof);
         println!("vk {}", g16_vk);
 
-        println!("verify {:?}", verify_groth16_proof(&g16_proof, &g16_vk));
+        assert!(verify_groth16_proof(&g16_proof, &g16_vk)?);
 
         Ok(())
     }
 
     #[test]
     fn test_setup_once() {
-        initialize("/tmp/groth16/").unwrap();
-        test_prover(Some("../testdata/0"), "/tmp/groth16/").unwrap();
-        test_prover(Some("../testdata/0"), "/tmp/groth16/").unwrap();
-        test_prover(Some("../testdata/0"), "/tmp/groth16/").unwrap();
+        let dir = std::env::temp_dir().join(format!("gnark-packed-wrapper-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let keystore = dir.to_str().unwrap();
+        test_prover(None, keystore).unwrap();
+        initialize(keystore).unwrap();
+        test_prover(None, keystore).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -94,31 +94,27 @@ func (c *CRVerifierCircuit) Define(api frontend.API) error {
 	if len(c.PublicInputs) != 2 {
 		panic("invalid public inputs, should contain 2 BN254 elements")
 	}
-	if len(c.OriginalPublicInputs) == 0 || len(c.OriginalPublicInputs)%64 != 0 {
-		panic("invalid original public inputs, expected a non-empty multiple of 64 LE bits")
+	if err := validateInputShape(c.CommonCircuitData, len(c.OriginalPublicInputs)); err != nil {
+		return err
 	}
-
 	keccak, err := sha3.NewLegacyKeccak256(api)
 	if err != nil {
 		return err
 	}
 
-	// Pack LE bits (grouped as Goldilocks 64-bit limbs) into big-endian bytes.
-	limbCount := len(c.OriginalPublicInputs) / 64
-	allBytes := make([]uints.U8, 0, limbCount*8)
-	for i := 0; i < limbCount; i++ {
-		// 64 LE bits for field element i, pack into 8 big-endian bytes
-		for b := 0; b < 8; b++ {
-			// big-endian byte b corresponds to bits at offset (7-b)*8
-			bitBase := i*64 + (7-b)*8
-			byteVal := frontend.Variable(0)
-			for k := 7; k >= 0; k-- {
-				byteVal = api.Mul(byteVal, 2)
-				api.AssertIsBoolean(c.OriginalPublicInputs[bitBase+k].Limb)
-				byteVal = api.Add(byteVal, c.OriginalPublicInputs[bitBase+k].Limb)
+	var allBytes []uints.U8
+	if c.CommonCircuitData.PublicInputEncoding == packedUint32 {
+		bits := verifierChip.VerifyUint32PublicInputs(c.Proof, c.OriginalPublicInputs, c.VerifierOnlyCircuitData)
+		for i := 0; i < len(bits); i += 2 {
+			// Each u64 is exposed as [low word, high word] and hashed big-endian.
+			for _, word := range [][]frontend.Variable{bits[i+1], bits[i]} {
+				for end := 32; end > 0; end -= 8 {
+					allBytes = append(allBytes, uints.U8{Val: api.FromBinary(word[end-8 : end]...)})
+				}
 			}
-			allBytes = append(allBytes, uints.U8{Val: byteVal})
 		}
+	} else {
+		allBytes = legacyInputBytes(api, c.OriginalPublicInputs)
 	}
 
 	keccak.Write(allBytes)
@@ -139,9 +135,87 @@ func (c *CRVerifierCircuit) Define(api frontend.API) error {
 	api.AssertIsEqual(c.PublicInputs[0], hi)
 	api.AssertIsEqual(c.PublicInputs[1], lo)
 
-	verifierChip.Verify(c.Proof, c.OriginalPublicInputs, c.VerifierOnlyCircuitData)
+	if c.CommonCircuitData.PublicInputEncoding == "" {
+		verifierChip.Verify(c.Proof, c.OriginalPublicInputs, c.VerifierOnlyCircuitData)
+	}
 
 	return nil
+}
+
+func legacyInputBytes(api frontend.API, inputs []gl.Variable) []uints.U8 {
+	// Pack LE bits (grouped as Goldilocks 64-bit limbs) into big-endian bytes.
+	limbCount := len(inputs) / 64
+	allBytes := make([]uints.U8, 0, limbCount*8)
+	for i := 0; i < limbCount; i++ {
+		// 64 LE bits for field element i, pack into 8 big-endian bytes
+		for b := 0; b < 8; b++ {
+			// big-endian byte b corresponds to bits at offset (7-b)*8
+			bitBase := i*64 + (7-b)*8
+			byteVal := frontend.Variable(0)
+			for k := 7; k >= 0; k-- {
+				byteVal = api.Mul(byteVal, 2)
+				api.AssertIsBoolean(inputs[bitBase+k].Limb)
+				byteVal = api.Add(byteVal, inputs[bitBase+k].Limb)
+			}
+			allBytes = append(allBytes, uints.U8{Val: byteVal})
+		}
+	}
+
+	return allBytes
+}
+
+const packedUint32 = "u32_le"
+
+func validateInputShape(common types.CommonCircuitData, count int) error {
+	if count == 0 {
+		return fmt.Errorf("empty Plonky2 public inputs")
+	}
+	if uint64(count) != common.NumPublicInputs {
+		return fmt.Errorf("expected %d public inputs, got %d", common.NumPublicInputs, count)
+	}
+	switch common.PublicInputEncoding {
+	case packedUint32:
+		if count%2 != 0 {
+			return fmt.Errorf("expected pairs of packed uint32 words")
+		}
+	case "":
+		if count%64 != 0 {
+			return fmt.Errorf("expected groups of 64 public input bits")
+		}
+	default:
+		return fmt.Errorf("unknown public input encoding %q", common.PublicInputEncoding)
+	}
+	return nil
+}
+
+// publicInputBytes builds the same big-endian u64 preimage as Define.
+func publicInputBytes(common types.CommonCircuitData, inputs []uint64) ([]byte, error) {
+	if err := validateInputShape(common, len(inputs)); err != nil {
+		return nil, err
+	}
+	if common.PublicInputEncoding == packedUint32 {
+		buf := make([]byte, len(inputs)*4)
+		for i := 0; i < len(inputs); i += 2 {
+			lo, hi := inputs[i], inputs[i+1]
+			if lo>>32 != 0 || hi>>32 != 0 {
+				return nil, fmt.Errorf("packed limb %d exceeds 32 bits", i/2)
+			}
+			binary.BigEndian.PutUint64(buf[i*4:], hi<<32|lo)
+		}
+		return buf, nil
+	}
+	buf := make([]byte, len(inputs)/8)
+	for limb := 0; limb < len(inputs)/64; limb++ {
+		var value uint64
+		for i, bit := range inputs[limb*64 : (limb+1)*64] {
+			if bit > 1 {
+				return nil, fmt.Errorf("public input %d exceeds one bit", limb*64+i)
+			}
+			value |= bit << i
+		}
+		binary.BigEndian.PutUint64(buf[limb*8:], value)
+	}
+	return buf, nil
 }
 
 func initKeyStorePath(keystore_path string) {
@@ -164,28 +238,37 @@ func SetupJSON(common string, proof string, verifierData string, keystorePath st
 
 // SetupFromPhase1JSON uses the supplied proof only to construct the circuit shape.
 func SetupFromPhase1JSON(common string, proof string, verifierData string, keystorePath string, phase1Path string) error {
-	if phase1Path == "" { return fmt.Errorf("Phase1 path is required") }
+	if phase1Path == "" {
+		return fmt.Errorf("Phase1 path is required")
+	}
 	return setupJSON(common, proof, verifierData, keystorePath, phase1Path)
 }
 
 func setupJSON(common string, proof string, verifierData string, keystorePath string, phase1Path string) error {
 	raw := types.ReadProofWithPublicInputsRaw(proof)
-	if len(raw.PublicInputs) == 0 || len(raw.PublicInputs)%64 != 0 { return fmt.Errorf("invalid original public inputs") }
+	commonData := types.ReadCommonCircuitDataRaw(common)
+	if _, err := publicInputBytes(commonData, raw.PublicInputs); err != nil {
+		return err
+	}
 	proofWithInputs := variables.DeserializeProofWithPublicInputs(raw)
 	circuit := CRVerifierCircuit{
-		PublicInputs: make([]frontend.Variable, 2),
-		Proof: proofWithInputs.Proof,
-		OriginalPublicInputs: proofWithInputs.PublicInputs,
+		PublicInputs:            make([]frontend.Variable, 2),
+		Proof:                   proofWithInputs.Proof,
+		OriginalPublicInputs:    proofWithInputs.PublicInputs,
 		VerifierOnlyCircuitData: variables.DeserializeVerifierOnlyCircuitData(types.ReadVerifierOnlyCircuitDataRaw(verifierData)),
-		CommonCircuitData: types.ReadCommonCircuitDataRaw(common),
+		CommonCircuitData:       commonData,
 	}
-	if err := os.MkdirAll(keystorePath, 0755); err != nil { return err }
+	if err := os.MkdirAll(keystorePath, 0755); err != nil {
+		return err
+	}
 	_, _, _, err := setup(&circuit, keystorePath, phase1Path)
 	return err
 }
 
 func GenerateProofFromPhase1(common_circuit_data string, proof_with_public_inputs string, verifier_only_circuit_data string, keystore_path string, phase1Path string) (string, string) {
-	if phase1Path == "" { panic("Phase1 path is required") }
+	if phase1Path == "" {
+		panic("Phase1 path is required")
+	}
 	return generateProof(common_circuit_data, proof_with_public_inputs, verifier_only_circuit_data, keystore_path, phase1Path)
 }
 
@@ -199,20 +282,9 @@ func generateProof(common_circuit_data string, proof_with_public_inputs string, 
 	rawProofWithPis := types.ReadProofWithPublicInputsRaw(proof_with_public_inputs)
 	proofWithPis := variables.DeserializeProofWithPublicInputs(rawProofWithPis)
 
-	// Pack LE bits (grouped as Goldilocks 64-bit limbs) back into big-endian bytes.
-	if len(rawProofWithPis.PublicInputs) == 0 || len(rawProofWithPis.PublicInputs)%64 != 0 {
-		panic("invalid original public inputs, expected a non-empty multiple of 64 LE bits")
-	}
-	limbCount := len(rawProofWithPis.PublicInputs) / 64
-	buf := make([]byte, limbCount*8)
-	for i := 0; i < limbCount; i++ {
-		var val uint64
-		for j := 0; j < 64; j++ {
-			if rawProofWithPis.PublicInputs[i*64+j] == 1 {
-				val |= 1 << uint(j)
-			}
-		}
-		binary.BigEndian.PutUint64(buf[i*8:], val)
+	buf, err := publicInputBytes(commonCircuitData, rawProofWithPis.PublicInputs)
+	if err != nil {
+		panic(err)
 	}
 	// Compute keccak256
 	h := gosha3.NewLegacyKeccak256()

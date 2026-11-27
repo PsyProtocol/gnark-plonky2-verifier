@@ -9,7 +9,8 @@ import (
 )
 
 type CommonCircuitDataRaw struct {
-	Config struct {
+	PublicInputEncoding string `json:"public_input_encoding,omitempty"`
+	Config              struct {
 		NumWires                uint64 `json:"num_wires"`
 		NumRoutedWires          uint64 `json:"num_routed_wires"`
 		NumConstants            uint64 `json:"num_constants"`
@@ -74,6 +75,7 @@ func ReadCommonCircuitData(path string) CommonCircuitData {
 	}
 
 	var commonCircuitData CommonCircuitData
+	commonCircuitData.PublicInputEncoding = raw.PublicInputEncoding
 	commonCircuitData.Config.NumWires = raw.Config.NumWires
 	commonCircuitData.Config.NumRoutedWires = raw.Config.NumRoutedWires
 	commonCircuitData.Config.NumConstants = raw.Config.NumConstants
@@ -153,6 +155,7 @@ func ReadCommonCircuitDataRaw(common_circuit_data_str string) CommonCircuitData 
 	}
 
 	var commonCircuitData CommonCircuitData
+	commonCircuitData.PublicInputEncoding = raw.PublicInputEncoding
 	commonCircuitData.Config.NumWires = raw.Config.NumWires
 	commonCircuitData.Config.NumRoutedWires = raw.Config.NumRoutedWires
 	commonCircuitData.Config.NumConstants = raw.Config.NumConstants

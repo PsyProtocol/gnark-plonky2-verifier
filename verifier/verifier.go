@@ -179,9 +179,24 @@ func (c *VerifierChip) Verify(
 	verifierData variables.VerifierOnlyCircuitData,
 ) {
 	c.rangeCheckProof(proof)
+	c.verifyWithHash(proof, c.GetPublicInputsHash(publicInputs), verifierData)
+}
 
-	// Generate the parts of the witness that is for the plonky2 proof input
-	publicInputsHash := c.GetPublicInputsHash(publicInputs)
+// VerifyUint32PublicInputs constrains each packed word, hashes the words for
+// Plonky2, and returns their bits for the outer circuit's Keccak binding.
+func (c *VerifierChip) VerifyUint32PublicInputs(proof variables.Proof, words []gl.Variable, vk variables.VerifierOnlyCircuitData) [][]frontend.Variable {
+	bits := make([][]frontend.Variable, len(words))
+	for i, word := range words {
+		bits[i] = c.api.ToBinary(word.Limb, 32)
+	}
+	var hash poseidon.GoldilocksHashOut
+	copy(hash[:], c.poseidonGlChip.HashNToMNoPad(words, len(hash)))
+	c.rangeCheckProof(proof)
+	c.verifyWithHash(proof, hash, vk)
+	return bits
+}
+
+func (c *VerifierChip) verifyWithHash(proof variables.Proof, publicInputsHash poseidon.GoldilocksHashOut, verifierData variables.VerifierOnlyCircuitData) {
 	proofChallenges := c.GetChallenges(proof, publicInputsHash, verifierData)
 
 	c.plonkChip.Verify(proofChallenges, proof.Openings, publicInputsHash)
