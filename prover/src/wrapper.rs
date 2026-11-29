@@ -51,6 +51,14 @@ pub struct PackedWrapper {
 
 impl PackedWrapper {
     pub fn build(data: CircuitData<F, C, D>) -> Result<Self> {
+        Self::build_with_fri(data, 4, 21)
+    }
+
+    pub fn build_bridge_aggregation(data: CircuitData<F, C, D>) -> Result<Self> {
+        Self::build_with_fri(data, 5, 17)
+    }
+
+    fn build_with_fri(data: CircuitData<F, C, D>, rate_bits: usize, num_query_rounds: usize) -> Result<Self> {
         ensure!(
             data.common.num_public_inputs > 0 && data.common.num_public_inputs % 64 == 0,
             "expected a nonempty multiple of 64 public input bits"
@@ -75,6 +83,8 @@ impl PackedWrapper {
         );
         let mut config = CircuitConfig::standard_recursion_config();
         config.num_routed_wires = 40;
+        config.fri_config.rate_bits = rate_bits;
+        config.fri_config.num_query_rounds = num_query_rounds;
         let mut outer = CircuitBuilder::<Groth16WrapperParameters, D>::new();
         outer.api = PlonkBuilder::new(config);
         let outer = build_layer(outer, &recursive.circuit.data, true);
@@ -118,6 +128,7 @@ pub struct PackedOutput(WrappedOutput<Groth16WrapperParameters, D>);
 impl PackedOutput {
     pub fn common_json(&self) -> Result<String> {
         let mut common = serde_json::to_value(&self.0.common_data)?;
+        common["transcript_version"] = "bn254_poseidon_v1".into();
         common["public_input_encoding"] = "u32_le".into();
         Ok(serde_json::to_string(&common)?)
     }

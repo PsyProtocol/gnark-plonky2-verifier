@@ -14,7 +14,7 @@ lazy_static = "1.4.0"
 num = { version = "0.4", features = ["rand"] }
 num-derive = "0.3.3"
 num-traits = "0.2.15"
-plonky2 = { git = "https://github.com/PsyProtocol/plonky2-hwa", rev = "1dfe6112c3eca3668c15820755371a8a3e75f934", features = ["ts-rs"]}
+plonky2 = { git = "https://www.github.com/PsyProtocol/plonky2-hwa", rev = "81e16a6c14bc41e90b56d3749a28a313646d6ad0", features = ["ts-rs"]}
 plonky2x = { git = "https://github.com/PsyProtocol/succinctx", rev = "8f2c456bc3ca097baf8419e0950266171dd71236" }
 rand = "0.8"
 serde = { version = "1.0.145", features = ["derive"] }
@@ -45,7 +45,13 @@ opt-level = 3
 opt-level = 3
 
 [patch.'https://github.com/0xPolygonZero/plonky2.git']
-plonky2 = { git = "https://github.com/PsyProtocol/plonky2-hwa", rev = "1dfe6112c3eca3668c15820755371a8a3e75f934", features = ["ts-rs"]}
+plonky2 = { git = "https://github.com/PsyProtocol/plonky2-hwa", rev = "81e16a6c14bc41e90b56d3749a28a313646d6ad0" }
 
 [patch.'https://github.com/succinctlabs/starkyx.git']
 starkyx = { git = "https://github.com/PsyProtocol/starkyx", rev = "a99c9b1c52464c991107a911b1e89da1d11491f3" }
+
+[patch.'https://github.com/PsyProtocol/plonky2-hwa']
+plonky2 = { git = "https://www.github.com/PsyProtocol/plonky2-hwa", rev = "81e16a6c14bc41e90b56d3749a28a313646d6ad0" }
+plonky2_field = { git = "https://www.github.com/PsyProtocol/plonky2-hwa", rev = "81e16a6c14bc41e90b56d3749a28a313646d6ad0" }
+plonky2_maybe_rayon = { git = "https://www.github.com/PsyProtocol/plonky2-hwa", rev = "81e16a6c14bc41e90b56d3749a28a313646d6ad0" }
+plonky2_util = { git = "https://www.github.com/PsyProtocol/plonky2-hwa", rev = "81e16a6c14bc41e90b56d3749a28a313646d6ad0" }

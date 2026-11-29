@@ -8,7 +8,10 @@ import (
 	"github.com/cf/gnark-plonky2-verifier/plonk/gates"
 )
 
+const BN254PoseidonV1 = "bn254_poseidon_v1"
+
 type CommonCircuitDataRaw struct {
+	TranscriptVersion   string `json:"transcript_version,omitempty"`
 	PublicInputEncoding string `json:"public_input_encoding,omitempty"`
 	Config              struct {
 		NumWires                uint64 `json:"num_wires"`
@@ -75,6 +78,7 @@ func ReadCommonCircuitData(path string) CommonCircuitData {
 	}
 
 	var commonCircuitData CommonCircuitData
+	commonCircuitData.TranscriptVersion = raw.TranscriptVersion
 	commonCircuitData.PublicInputEncoding = raw.PublicInputEncoding
 	commonCircuitData.Config.NumWires = raw.Config.NumWires
 	commonCircuitData.Config.NumRoutedWires = raw.Config.NumRoutedWires
@@ -155,6 +159,7 @@ func ReadCommonCircuitDataRaw(common_circuit_data_str string) CommonCircuitData 
 	}
 
 	var commonCircuitData CommonCircuitData
+	commonCircuitData.TranscriptVersion = raw.TranscriptVersion
 	commonCircuitData.PublicInputEncoding = raw.PublicInputEncoding
 	commonCircuitData.Config.NumWires = raw.Config.NumWires
 	commonCircuitData.Config.NumRoutedWires = raw.Config.NumRoutedWires

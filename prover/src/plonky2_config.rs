@@ -322,6 +322,26 @@ impl<'de, F: RichField> Deserialize<'de> for PoseidonBN254HashOut<F> {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct PoseidonBN254Hash;
 impl<F: RichField> Hasher<F> for PoseidonBN254Hash {
+    const USE_BN254_TRANSCRIPT: bool = true;
+    fn bn254_transcript_round(state: &mut [[u8; 32]; 4], inputs: &[[u8; 32]], tag: u64) -> [F; 3] {
+        let mut a = state.map(|b| FrBn254::from_repr(FrBn254Repr(b)).unwrap());
+        a[0] += FrBn254::from(0x46530000 + tag);
+        for (i, w) in inputs.iter().enumerate() {
+            a[1 + i] += FrBn254::from_repr(FrBn254Repr(*w)).unwrap();
+        }
+        poseidon_bn254::permution(&mut a);
+        *state = a.map(|x| x.to_repr().0);
+        core::array::from_fn(|i| {
+            F::from_canonical_u64(
+                (BigUint::from_bytes_le(&state[i + 1]) % F::order())
+                    .to_u64_digits()
+                    .first()
+                    .copied()
+                    .unwrap_or(0),
+            )
+        })
+    }
+
     const HASH_SIZE: usize = 32;
     type Hash = PoseidonBN254HashOut<F>;
     type Permutation = PoseidonPermutation<F>;

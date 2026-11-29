@@ -167,6 +167,9 @@ func legacyInputBytes(api frontend.API, inputs []gl.Variable) []uints.U8 {
 const packedUint32 = "u32_le"
 
 func validateInputShape(common types.CommonCircuitData, count int) error {
+	if common.TranscriptVersion != "" && common.TranscriptVersion != types.BN254PoseidonV1 {
+		return fmt.Errorf("unknown Plonky2 transcript version %q", common.TranscriptVersion)
+	}
 	if count == 0 {
 		return fmt.Errorf("empty Plonky2 public inputs")
 	}

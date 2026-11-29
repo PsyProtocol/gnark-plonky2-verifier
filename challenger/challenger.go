@@ -11,10 +11,24 @@ import (
 	"github.com/zilong-dai/gnark/frontend"
 )
 
+type absorptionMode uint8
+
+const (
+	reduceInput absorptionMode = iota
+	checkCanonicalInput
+	canonicalByConstruction
+)
+
+type bufferedInput struct {
+	value gl.Variable
+	mode  absorptionMode
+}
+
 type Chip struct {
 	api               frontend.API `gnark:"-"`
 	poseidonChip      *poseidon.GoldilocksChip
 	poseidonBN254Chip *poseidon.BN254Chip
+	native            *bn254Transcript
 	spongeState       poseidon.GoldilocksState
 	inputBuffer       []gl.Variable
 	outputBuffer      []gl.Variable
@@ -39,7 +53,35 @@ func NewChip(api frontend.API) *Chip {
 	}
 }
 
+// NewChipForTranscript selects the challenger recorded in the wrapper common data.
+func NewChipForTranscript(api frontend.API, version string) *Chip {
+	c := NewChip(api)
+	switch version {
+	case "":
+	case types.BN254PoseidonV1:
+		c.native = &bn254Transcript{state: poseidon.BN254State{0, 0, 0, 0}}
+	default:
+		panic("unknown Plonky2 transcript version: " + version)
+	}
+	return c
+}
+
 func (c *Chip) ObserveElement(element gl.Variable) {
+	c.observeElement(element, reduceInput)
+}
+
+func (c *Chip) observeElement(element gl.Variable, mode absorptionMode) {
+	if c.native != nil {
+		c.native.outputs = nil
+		c.native.words = append(c.native.words, bufferedInput{value: element, mode: mode})
+		if len(c.native.words) == 3 {
+			c.flushWords()
+		}
+		return
+	}
+	if mode == checkCanonicalInput {
+		gl.New(c.api).RangeCheck(element)
+	}
 	// Clear the output buffer
 	c.outputBuffer = make([]gl.Variable, 0)
 	c.inputBuffer = append(c.inputBuffer, element)
@@ -60,6 +102,12 @@ func (c *Chip) ObserveHash(hash poseidon.GoldilocksHashOut) {
 }
 
 func (c *Chip) ObserveBN254Hash(hash poseidon.BN254HashOut) {
+	if c.native != nil {
+		c.native.outputs = nil
+		c.flushWords()
+		c.absorbDigest(hash)
+		return
+	}
 	elements := c.poseidonBN254Chip.ToVec(hash)
 	c.ObserveElements(elements)
 }
@@ -86,7 +134,21 @@ func (c *Chip) ObserveOpenings(openings fri.Openings) {
 	}
 }
 
+// ObserveCheckedOpenings range-checks each component when it is absorbed.
+// Checking at absorption also covers expressions changed while buffered.
+func (c *Chip) ObserveCheckedOpenings(openings fri.Openings) {
+	for _, batch := range openings.Batches {
+		for _, element := range batch.Values {
+			c.observeElement(element[0], checkCanonicalInput)
+			c.observeElement(element[1], checkCanonicalInput)
+		}
+	}
+}
+
 func (c *Chip) GetChallenge() gl.Variable {
+	if c.native != nil {
+		return c.bn254Challenge()
+	}
 	if len(c.inputBuffer) != 0 || len(c.outputBuffer) == 0 {
 		c.duplexing()
 	}

@@ -37,6 +37,9 @@ func TestPublicInputEncoding(t *testing.T) {
 	if _, err := publicInputBytes(packed, words[:4]); err == nil {
 		t.Fatal("accepted proof with wrong input count")
 	}
+	if err := validateInputShape(types.CommonCircuitData{TranscriptVersion: "unknown", NumPublicInputs: 64}, 64); err == nil {
+		t.Fatal("accepted unknown transcript")
+	}
 	if err := validateInputShape(types.CommonCircuitData{PublicInputEncoding: "unknown", NumPublicInputs: 64}, 64); err == nil {
 		t.Fatal("accepted unknown encoding")
 	}

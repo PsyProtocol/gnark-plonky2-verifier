@@ -78,6 +78,7 @@ type CircuitConfig struct {
 }
 
 type CommonCircuitData struct {
+	TranscriptVersion   string `gnark:"-"`
 	PublicInputEncoding string `gnark:"-"`
 	Config CircuitConfig
 	FriParams

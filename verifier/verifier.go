@@ -49,7 +49,7 @@ func (c *VerifierChip) GetChallenges(
 ) variables.ProofChallenges {
 	friConfig := c.commonData.FriParams.Config
 	numChallenges := c.commonData.Config.NumChallenges
-	challenger := challenger.NewChip(c.api)
+	challenger := challenger.NewChipForTranscript(c.api, c.commonData.TranscriptVersion)
 
 	// Challenge order matching plonky2-hwa prover (see plonky2/src/plonk/get_challenges.rs)
 	// Observes fri_params (FriParams::observe), which includes FriConfig then extra FriParams fields.
