@@ -43,6 +43,33 @@ func TestGoldilocksRangeCheck(t *testing.T) {
 	assert.ProverSucceeded(&circuit, &witness, test.WithCurves(ecc.BN254), test.WithBackends(backend.GROTH16))
 }
 
+type uint32RangeCircuit struct {
+	X frontend.Variable
+}
+
+func (c *uint32RangeCircuit) Define(api frontend.API) error {
+	New(api).RangeCheckWithMaxBits(NewVariable(c.X), 32)
+	return nil
+}
+
+func TestNativeRangeCheckUint32(t *testing.T) {
+	t.Setenv("USE_BIT_DECOMPOSITION_RANGE_CHECK", "")
+	field := ecc.BN254.ScalarField()
+	cs, err := frontend.Compile(field, r1cs.NewBuilder, &uint32RangeCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []uint64{1<<32 - 1, 1 << 32} {
+		witness, err := frontend.NewWitness(&uint32RangeCircuit{X: x}, field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok := cs.IsSolved(witness) == nil; ok != (x < 1<<32) {
+			t.Errorf("x=%d: solved=%t", x, ok)
+		}
+	}
+}
+
 type TestGoldilocksRangeCheckBenchmarkCircuit struct {
 	X []frontend.Variable
 }
