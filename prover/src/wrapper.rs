@@ -14,7 +14,7 @@ use plonky2::plonk::proof::{ProofWithPublicInputs, ProofWithPublicInputsTarget};
 use plonky2x::backend::circuit::{CircuitBuild, PlonkParameters};
 use plonky2x::backend::wrapper::wrap::WrappedOutput;
 use plonky2x::frontend::builder::CircuitBuilder;
-use plonky2x::frontend::vars::{ByteVariable, CircuitVariable, Variable};
+use plonky2x::frontend::vars::Variable;
 use plonky2x::prelude::DefaultParameters;
 
 use crate::parameters::Groth16WrapperParameters;
@@ -60,35 +60,6 @@ impl PackedWrapper {
         let vk = hash.constant_verifier_data::<DefaultParameters>(&data);
         hash.verify_proof::<DefaultParameters>(&target, &vk, &data.common);
 
-        // The input circuit is supplied as raw CircuitData, with no plonky2x IO
-        // input targets. Its public inputs occupy the output side of the hash layer.
-        let output_bytes = target
-            .public_inputs
-            .chunks_exact(ByteVariable::nb_elements())
-            .map(ByteVariable::from_targets)
-            .collect::<Vec<_>>();
-        let input_bytes: &[ByteVariable] = &[];
-        hash.watch_slice(input_bytes, "input_bytes");
-        hash.watch_slice(&output_bytes, "output_bytes");
-        let input_hash = hash.curta_sha256(input_bytes);
-        let output_hash = hash.curta_sha256(&output_bytes);
-        hash.watch(&input_hash, "input_hash");
-        hash.watch(&output_hash, "output_hash");
-        let input_hash = hash.mask_be_bits(input_hash, 3);
-        let output_hash = hash.mask_be_bits(output_hash, 3);
-        hash.watch(&input_hash, "input_hash_truncated");
-        hash.watch(&output_hash, "output_hash_truncated");
-        for (digest, label) in [
-            (input_hash, "input_hash_truncated as vars"),
-            (output_hash, "output_hash_truncated as vars"),
-        ] {
-            let bytes = digest
-                .as_bytes()
-                .iter()
-                .map(|byte| byte.to_variable(&mut hash))
-                .collect::<Vec<_>>();
-            hash.watch_slice(&bytes, label);
-        }
         for &pi in &target.public_inputs {
             hash.write(Variable(pi));
         }
