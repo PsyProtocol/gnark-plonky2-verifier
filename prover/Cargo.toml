@@ -15,12 +15,12 @@ num = { version = "0.4", features = ["rand"] }
 num-derive = "0.3.3"
 num-traits = "0.2.15"
 plonky2 = { git = "https://github.com/PsyProtocol/plonky2-hwa", rev = "1dfe6112c3eca3668c15820755371a8a3e75f934", features = ["ts-rs"]}
-plonky2x = { git = "https://github.com/logere/succinctx", rev = "eec027a324be98827b4b91b4054f4cac7044ced4" }
+plonky2x = { git = "https://github.com/PsyProtocol/succinctx", rev = "8f2c456bc3ca097baf8419e0950266171dd71236" }
 rand = "0.8"
 serde = { version = "1.0.145", features = ["derive"] }
 serde_json = "1.0.86"
 serde_with = { version = "2.2.0", features = ["hex"] }
-starkyx = { git = "https://github.com/logere/starkyx", rev = "a99c9b1c52464c991107a911b1e89da1d11491f3" }
+starkyx = { git = "https://github.com/PsyProtocol/starkyx", rev = "a99c9b1c52464c991107a911b1e89da1d11491f3" }
 tracing = "0.1.40"
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.17", features = ["std", "env-filter"] }
@@ -48,4 +48,4 @@ opt-level = 3
 plonky2 = { git = "https://github.com/PsyProtocol/plonky2-hwa", rev = "1dfe6112c3eca3668c15820755371a8a3e75f934", features = ["ts-rs"]}
 
 [patch.'https://github.com/succinctlabs/starkyx.git']
-starkyx = { git = "https://github.com/logere/starkyx", rev = "a99c9b1c52464c991107a911b1e89da1d11491f3" }
+starkyx = { git = "https://github.com/PsyProtocol/starkyx", rev = "a99c9b1c52464c991107a911b1e89da1d11491f3" }
