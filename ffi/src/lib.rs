@@ -198,3 +198,87 @@ mod tests {
         ), String::from("true"));
     }
 }
+
+/// Compile the Groth16 R1CS and export its matching Plonky2 fixture without setup.
+pub fn compile_groth16_circuit(common: &str, proof: &str, verifier: &str, output: &str) -> Result<(), String> {
+    let common = CString::new(common).map_err(|e| e.to_string())?;
+    let proof = CString::new(proof).map_err(|e| e.to_string())?;
+    let verifier = CString::new(verifier).map_err(|e| e.to_string())?;
+    let output = CString::new(output).map_err(|e| e.to_string())?;
+    let result = unsafe { OwnedCString(bindings::CompileGroth16Circuit(common.as_ptr().cast_mut(), proof.as_ptr().cast_mut(), verifier.as_ptr().cast_mut(), output.as_ptr().cast_mut())).into_string() };
+    if result.is_empty() { Ok(()) } else { Err(result) }
+}
+
+/// Run the circuit-specific multi-party Groth16 Phase 2 init operation.
+pub fn init_groth16_phase2(r1cs: &str, ptau: &str, output: &str) -> Result<(), String> {
+    let r1cs = CString::new(r1cs).map_err(|e| e.to_string())?;
+    let ptau = CString::new(ptau).map_err(|e| e.to_string())?;
+    let output = CString::new(output).map_err(|e| e.to_string())?;
+    let result = unsafe { OwnedCString(bindings::InitGroth16Phase2(r1cs.as_ptr().cast_mut(), ptau.as_ptr().cast_mut(), output.as_ptr().cast_mut())).into_string() };
+    if result.is_empty() { Ok(()) } else { Err(result) }
+}
+
+/// Run the circuit-specific multi-party Groth16 Phase 2 contribute operation.
+pub fn contribute_groth16_phase2(challenge: &str, response: &str) -> Result<(), String> {
+    let challenge = CString::new(challenge).map_err(|e| e.to_string())?;
+    let response = CString::new(response).map_err(|e| e.to_string())?;
+    let result = unsafe { OwnedCString(bindings::ContributeGroth16Phase2(challenge.as_ptr().cast_mut(), response.as_ptr().cast_mut())).into_string() };
+    if result.is_empty() { Ok(()) } else { Err(result) }
+}
+
+/// Run the circuit-specific multi-party Groth16 Phase 2 verify operation.
+pub fn verify_groth16_phase2(directory: &str, ptau: &str, r1cs: &str) -> Result<(), String> {
+    let directory = CString::new(directory).map_err(|e| e.to_string())?;
+    let ptau = CString::new(ptau).map_err(|e| e.to_string())?;
+    let r1cs = CString::new(r1cs).map_err(|e| e.to_string())?;
+    let result = unsafe { OwnedCString(bindings::VerifyGroth16Phase2(directory.as_ptr().cast_mut(), ptau.as_ptr().cast_mut(), r1cs.as_ptr().cast_mut())).into_string() };
+    if result.is_empty() { Ok(()) } else { Err(result) }
+}
+
+/// Run the circuit-specific multi-party Groth16 Phase 2 export operation.
+pub fn export_groth16_phase2(directory: &str, ptau: &str, r1cs: &str, output: &str) -> Result<(), String> {
+    let directory = CString::new(directory).map_err(|e| e.to_string())?;
+    let ptau = CString::new(ptau).map_err(|e| e.to_string())?;
+    let r1cs = CString::new(r1cs).map_err(|e| e.to_string())?;
+    let output = CString::new(output).map_err(|e| e.to_string())?;
+    let result = unsafe { OwnedCString(bindings::ExportGroth16Phase2(directory.as_ptr().cast_mut(), ptau.as_ptr().cast_mut(), r1cs.as_ptr().cast_mut(), output.as_ptr().cast_mut())).into_string() };
+    if result.is_empty() { Ok(()) } else { Err(result) }
+}
+
+#[cfg(test)]
+mod phase2_tests {
+    use super::*;
+
+    #[test]
+    fn phase2_errors_cross_ffi() {
+        assert!(init_groth16_phase2("/missing/circuit", "/missing/ptau", "/missing/output").is_err());
+        assert!(contribute_groth16_phase2("/missing/challenge", "/missing/response").is_err());
+        assert!(verify_groth16_phase2("/missing/transcript", "/missing/ptau", "/missing/circuit").is_err());
+        assert!(export_groth16_phase2("/missing/transcript", "/missing/ptau", "/missing/circuit", "/missing/keys").is_err());
+    }
+
+    #[test]
+    fn phase2_two_contributions_cross_ffi() {
+        let Some(root) = std::env::var_os("PSY_PHASE2_FIXTURE_OUT") else { return };
+        let root = std::path::PathBuf::from(root);
+        let path = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        let circuit = path("circuit_groth16.bin");
+        let ptau = path("phase1.ptau");
+        let transcript = path("rust-transcript");
+        init_groth16_phase2(&circuit, &ptau, &transcript).unwrap();
+        let challenge = path("rust-transcript/challenge_0000.bin");
+        let first = path("rust-transcript/response_0001.bin");
+        let second = path("rust-transcript/response_0002.bin");
+        contribute_groth16_phase2(&challenge, &first).unwrap();
+        contribute_groth16_phase2(&first, &second).unwrap();
+        let transcript_path = path("rust-transcript/transcript.json");
+        let original_record = std::fs::read(&transcript_path).unwrap();
+        assert!(verify_groth16_phase2(&transcript, "", "").is_err());
+        assert!(verify_groth16_phase2(&transcript, &ptau, "").is_err());
+        assert_eq!(std::fs::read(&transcript_path).unwrap(), original_record);
+        verify_groth16_phase2(&transcript, &ptau, &circuit).unwrap();
+        export_groth16_phase2(&transcript, &ptau, &circuit, &path("rust-keys")).unwrap();
+        assert!(std::path::Path::new(&path("rust-keys/vk_groth16.bin")).is_file());
+        assert!(contribute_groth16_phase2(&challenge, &first).is_err());
+    }
+}

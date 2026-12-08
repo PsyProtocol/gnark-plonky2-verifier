@@ -657,3 +657,57 @@ func TestCeremonyInspectPtauRejectsNeutralParameters(t *testing.T) {
 		t.Fatalf("single neutral tau power accepted or wrong error: %v", err)
 	}
 }
+
+// TestCompileCircuitJSON uses a real fixture supplied by the integration runner.
+func TestCompileCircuitJSON(t *testing.T) {
+    fixture := os.Getenv("PSY_COMPILE_FIXTURE")
+    if fixture == "" { t.Skip("set PSY_COMPILE_FIXTURE to a real Plonky2 fixture directory") }
+    read := func(name string) string {
+        raw, err := os.ReadFile(filepath.Join(fixture, name))
+        if err != nil { t.Fatal(err) }
+        return string(raw)
+    }
+    common := read("common_circuit_data.json")
+    proof := read("proof_with_public_inputs.json")
+    verifier := read("verifier_only_circuit_data.json")
+    output := filepath.Join(t.TempDir(), "compiled")
+    if err := CompileCircuitJSON(common, proof, verifier, output); err != nil { t.Fatal(err) }
+    for _, name := range []string{CIRCUIT_PATH, "common_circuit_data.json", "proof_with_public_inputs.json", "verifier_only_circuit_data.json", "sha256sums.json"} {
+        info, err := os.Stat(filepath.Join(output, name))
+        if err != nil || info.Size() == 0 { t.Fatalf("missing compile output %s: %v", name, err) }
+    }
+    for _, name := range []string{PK_PATH, VK_PATH} {
+        if _, err := os.Stat(filepath.Join(output, name)); !os.IsNotExist(err) { t.Fatalf("unexpected key %s: %v", name, err) }
+    }
+    original, _, err := sha256File(filepath.Join(output, CIRCUIT_PATH))
+    if err != nil { t.Fatal(err) }
+    if err := CompileCircuitJSON(common, proof, verifier, output); err == nil { t.Fatal("compilation overwrote existing output") }
+    after, _, err := sha256File(filepath.Join(output, CIRCUIT_PATH))
+    if err != nil || original != after { t.Fatal("existing R1CS changed") }
+}
+
+func TestCeremonyRustFixture(t *testing.T) {
+    output := os.Getenv("PSY_PHASE2_FIXTURE_OUT")
+    if output == "" { t.Skip("set PSY_PHASE2_FIXTURE_OUT for Rust FFI integration") }
+    if err := os.MkdirAll(output, 0755); err != nil { t.Fatal(err) }
+    buildCeremonyToyTranscript(t, output)
+}
+
+func TestCeremonyRustExportedKeys(t *testing.T) {
+    output := os.Getenv("PSY_PHASE2_FIXTURE_OUT")
+    if output == "" { t.Skip("set PSY_PHASE2_FIXTURE_OUT after Rust FFI integration") }
+    keys := filepath.Join(output, "rust-keys")
+    ccs, err := ReadCircuit(ecc.BN254, filepath.Join(keys, CIRCUIT_PATH))
+    if err != nil { t.Fatal(err) }
+    pk, err := ReadProvingKey(ecc.BN254, filepath.Join(keys, PK_PATH))
+    if err != nil { t.Fatal(err) }
+    vk, err := ReadVerifyingKey(ecc.BN254, filepath.Join(keys, VK_PATH))
+    if err != nil { t.Fatal(err) }
+    witness, err := frontend.NewWitness(ceremonyToyAssignment(), ecc.BN254.ScalarField())
+    if err != nil { t.Fatal(err) }
+    proof, err := gnarkgroth16.Prove(ccs, pk, witness)
+    if err != nil { t.Fatal(err) }
+    public, err := witness.Public()
+    if err != nil { t.Fatal(err) }
+    if err := gnarkgroth16.Verify(proof, vk, public); err != nil { t.Fatal(err) }
+}

@@ -151,3 +151,39 @@ func main() {
 	fmt.Println("proof city", proof_city)
 	fmt.Println("vk city", vk_city)
 }
+
+//export CompileGroth16Circuit
+func CompileGroth16Circuit(common, proof, verifier, output *C.char) (result *C.char) {
+	defer func() { if r := recover(); r != nil { result = C.CString(fmt.Sprintf("error: %v", r)) } }()
+	if err := worker.CompileCircuitJSON(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(output)); err != nil { return C.CString(err.Error()) }
+	return C.CString("")
+}
+
+func phase2Result(action func() error) (result *C.char) {
+    defer func() { if r := recover(); r != nil { result = C.CString(fmt.Sprintf("error: %v", r)) } }()
+    if err := action(); err != nil { return C.CString(err.Error()) }
+    return C.CString("")
+}
+
+//export InitGroth16Phase2
+func InitGroth16Phase2(r1cs, ptau, output *C.char) *C.char {
+    return phase2Result(func() error { return worker.CeremonyInit(C.GoString(r1cs), C.GoString(ptau), C.GoString(output)) })
+}
+
+//export ContributeGroth16Phase2
+func ContributeGroth16Phase2(challenge, response *C.char) *C.char {
+    return phase2Result(func() error { _, err := worker.CeremonyContribute(C.GoString(challenge), C.GoString(response)); return err })
+}
+
+//export VerifyGroth16Phase2
+func VerifyGroth16Phase2(directory, ptau, r1cs *C.char) *C.char {
+    return phase2Result(func() error {
+        if C.GoString(ptau) == "" || C.GoString(r1cs) == "" { return fmt.Errorf("Phase 2 verification requires both frozen ptau and R1CS paths") }
+        return worker.CeremonyVerify(C.GoString(directory), C.GoString(ptau), C.GoString(r1cs), true)
+    })
+}
+
+//export ExportGroth16Phase2
+func ExportGroth16Phase2(directory, ptau, r1cs, output *C.char) *C.char {
+    return phase2Result(func() error { return worker.CeremonyExport(C.GoString(directory), C.GoString(ptau), C.GoString(r1cs), C.GoString(output)) })
+}

@@ -1,6 +1,8 @@
 package worker
 
 import (
+	"bytes"
+	"io"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -245,23 +247,14 @@ func SetupFromPhase1JSON(common string, proof string, verifierData string, keyst
 }
 
 func setupJSON(common string, proof string, verifierData string, keystorePath string, phase1Path string) error {
-	raw := types.ReadProofWithPublicInputsRaw(proof)
-	commonData := types.ReadCommonCircuitDataRaw(common)
-	if _, err := publicInputBytes(commonData, raw.PublicInputs); err != nil {
+	circuit, err := circuitFromJSON(common, proof, verifierData)
+	if err != nil {
 		return err
-	}
-	proofWithInputs := variables.DeserializeProofWithPublicInputs(raw)
-	circuit := CRVerifierCircuit{
-		PublicInputs:            make([]frontend.Variable, 2),
-		Proof:                   proofWithInputs.Proof,
-		OriginalPublicInputs:    proofWithInputs.PublicInputs,
-		VerifierOnlyCircuitData: variables.DeserializeVerifierOnlyCircuitData(types.ReadVerifierOnlyCircuitDataRaw(verifierData)),
-		CommonCircuitData:       commonData,
 	}
 	if err := os.MkdirAll(keystorePath, 0755); err != nil {
 		return err
 	}
-	_, _, _, err := setup(&circuit, keystorePath, phase1Path)
+	_, _, _, err = setup(circuit, keystorePath, phase1Path)
 	return err
 }
 
@@ -593,4 +586,92 @@ func setup(circuit *CRVerifierCircuit, keystore_path string, phase1Path string) 
 
 	c := prepCircuits[keystore_path]
 	return c.CCS, c.PKey, c.VKey, nil
+}
+
+// circuitFromJSON constructs the same verifier circuit for setup and compilation.
+func circuitFromJSON(common, proof, verifierData string) (*CRVerifierCircuit, error) {
+	raw := types.ReadProofWithPublicInputsRaw(proof)
+	commonData := types.ReadCommonCircuitDataRaw(common)
+	if _, err := publicInputBytes(commonData, raw.PublicInputs); err != nil {
+		return nil, err
+	}
+	proofWithInputs := variables.DeserializeProofWithPublicInputs(raw)
+	circuit := CRVerifierCircuit{
+		PublicInputs:            make([]frontend.Variable, 2),
+		Proof:                   proofWithInputs.Proof,
+		OriginalPublicInputs:    proofWithInputs.PublicInputs,
+		VerifierOnlyCircuitData: variables.DeserializeVerifierOnlyCircuitData(types.ReadVerifierOnlyCircuitDataRaw(verifierData)),
+		CommonCircuitData:       commonData,
+	}
+	return &circuit, nil
+}
+
+// CompileCircuitJSON exports a frozen R1CS and its matching Plonky2 fixture.
+// The destination must be empty. Each output is created exclusively.
+func CompileCircuitJSON(common, proof, verifierData, output string) error {
+	circuit, err := circuitFromJSON(common, proof, verifierData)
+	if err != nil {
+		return err
+	}
+	raw := types.ReadProofWithPublicInputsRaw(proof)
+	inputBytes, err := publicInputBytes(circuit.CommonCircuitData, raw.PublicInputs)
+	if err != nil {
+		return err
+	}
+	h := gosha3.NewLegacyKeccak256()
+	h.Write(inputBytes)
+	digest := h.Sum(nil)
+	assignment := *circuit
+	assignment.PublicInputs = []frontend.Variable{new(big.Int).SetBytes(digest[:16]), new(big.Int).SetBytes(digest[16:])}
+	witness, err := frontend.NewWitness(&assignment, ecc.BN254.ScalarField())
+	if err != nil {
+		return err
+	}
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, circuit)
+	if err != nil {
+		return err
+	}
+	if len(ccs.GetCommitments().CommitmentIndexes()) != 0 {
+		return fmt.Errorf("Phase 2 compilation does not support R1CS commitments")
+	}
+	if err := ccs.IsSolved(witness); err != nil {
+		return fmt.Errorf("compiled R1CS does not accept the supplied fixture: %w", err)
+	}
+	if err := os.MkdirAll(output, 0755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(output)
+	if err != nil {
+		return err
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("compile output directory must be empty: %s", output)
+	}
+	files := []struct { name string; contents io.WriterTo }{
+		{CIRCUIT_PATH, ccs},
+		{"common_circuit_data.json", bytes.NewReader([]byte(common))},
+		{"proof_with_public_inputs.json", bytes.NewReader([]byte(proof))},
+		{"verifier_only_circuit_data.json", bytes.NewReader([]byte(verifierData))},
+	}
+	created := []string{}
+	complete := false
+	defer func() {
+		if !complete {
+			for _, path := range created { os.Remove(path) }
+		}
+	}()
+	sums := map[string]string{}
+	for _, file := range files {
+		path := filepath.Join(output, file.name)
+		digest, _, err := writeCeremonyFileExclusive(file.contents, path)
+		if err != nil { return err }
+		created = append(created, path)
+		sums[file.name] = digest
+	}
+	manifest, err := json.MarshalIndent(sums, "", "  ")
+	if err != nil { return err }
+	if _, _, err := writeCeremonyFileExclusive(bytes.NewReader(manifest), filepath.Join(output, "sha256sums.json")); err != nil { return err }
+	complete = true
+	fmt.Printf("[compile] constraints=%d output=%s\n", ccs.GetNbConstraints(), output)
+	return nil
 }
