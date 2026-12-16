@@ -16,17 +16,15 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/consensys/gnark-crypto/ecc"
-	curve "github.com/consensys/gnark-crypto/ecc/bn254"
-	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
-	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
-	cryptoMPC "github.com/consensys/gnark-crypto/ecc/bn254/mpcsetup"
-	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
-	csbn254 "github.com/consensys/gnark/constraint/bn254"
+	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
+	"github.com/consensys/gnark-crypto/ecc/bls12-381/fp"
+	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
+	cryptoMPC "github.com/consensys/gnark-crypto/ecc/bls12-381/mpcsetup"
+	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
+	csbls "github.com/consensys/gnark/constraint/bls12-381"
 )
 
 const (
@@ -86,7 +84,7 @@ type CeremonyKeystoreSums struct {
 	FinalContributionHash string            `json:"final_contribution_hash"`
 }
 
-func ceremonyDomainPower(r1cs *csbn254.R1CS) uint {
+func ceremonyDomainPower(r1cs *csbls.R1CS) uint {
 	return uint(bits.Len(uint(r1cs.GetNbConstraints() - 1)))
 }
 
@@ -131,7 +129,7 @@ const ceremonyMinimumDomainPower = 3
 
 // checkPhase1Domain enforces the same Phase 1 capacity contract as
 // SetupFromPhase1: the loaded ptau prefix must be exactly the R1CS domain.
-func checkPhase1Domain(r1cs *csbn254.R1CS, phase1 *mpcsetup.SrsCommons) error {
+func checkPhase1Domain(r1cs *csbls.R1CS, phase1 *mpcsetup.SrsCommons) error {
 	power := ceremonyDomainPower(r1cs)
 	if power < ceremonyMinimumDomainPower {
 		return fmt.Errorf("R1CS domain power %d is below the supported minimum %d", power, ceremonyMinimumDomainPower)
@@ -206,7 +204,7 @@ func checkPhase2StateBounds(path string) error {
 	if err != nil {
 		return err
 	}
-	const fixedHeaderLen = 2 + 32 // commitment count, G1 delta
+	const fixedHeaderLen = 2 + curve.SizeOfG1AffineCompressed // commitment count, G1 delta
 	header, err := readU32BEAt(path, 0)
 	if err != nil {
 		return err
@@ -218,13 +216,13 @@ func checkPhase2StateBounds(path string) error {
 	if err != nil {
 		return err
 	}
-	zLenOffset := int64(fixedHeaderLen) + 4 + 32*int64(lLen)
+	zLenOffset := int64(fixedHeaderLen) + 4 + curve.SizeOfG1AffineCompressed*int64(lLen)
 	zLen, err := readU32BEAt(path, zLenOffset)
 	if err != nil {
 		return err
 	}
 	// G2 delta, compressed delta proof, one-byte challenge length, challenge.
-	end := zLenOffset + 4 + 32*int64(zLen) + 64 + 32 + 64
+	end := zLenOffset + 4 + curve.SizeOfG1AffineCompressed*int64(zLen) + 2*curve.SizeOfG2AffineCompressed + curve.SizeOfG1AffineCompressed
 	tail, err := readU32BEAt(path, end-3)
 	if err != nil {
 		return err
@@ -234,36 +232,6 @@ func checkPhase2StateBounds(path string) error {
 		return fmt.Errorf("invalid Phase 2 challenge length")
 	}
 	expectedSize := end + 1 + size
-	if expectedSize != stat.Size() {
-		return fmt.Errorf("%s: declared slice lengths imply %d bytes but the file has %d", path, expectedSize, stat.Size())
-	}
-	return nil
-}
-
-// checkEvaluationsBounds pre-validates the slice length prefixes of an
-// evaluations file: three G1 slices (A, B, VKK) followed by one G2 slice (B).
-func checkEvaluationsBounds(path string) error {
-	stat, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	aLen, err := readU32BEAt(path, 0)
-	if err != nil {
-		return err
-	}
-	bLen, err := readU32BEAt(path, 4+32*int64(aLen))
-	if err != nil {
-		return err
-	}
-	cLen, err := readU32BEAt(path, 8+32*int64(aLen+bLen))
-	if err != nil {
-		return err
-	}
-	dLen, err := readU32BEAt(path, 12+32*int64(aLen+bLen+cLen))
-	if err != nil {
-		return err
-	}
-	expectedSize := int64(16) + 32*int64(aLen+bLen+cLen) + 64*int64(dLen)
 	if expectedSize != stat.Size() {
 		return fmt.Errorf("%s: declared slice lengths imply %d bytes but the file has %d", path, expectedSize, stat.Size())
 	}
@@ -319,13 +287,13 @@ func CeremonyInit(r1csPath, ptauPath, outDir string) error {
 			return fmt.Errorf("refusing to overwrite existing ceremony artifact %s in %s; use a new output directory", name, outDir)
 		}
 	}
-	ccs, err := ReadCircuit(ecc.BN254, r1csPath)
+	ccs, err := ReadCircuit(ecc.BLS12_381, r1csPath)
 	if err != nil {
 		return err
 	}
-	r1cs, ok := ccs.(*csbn254.R1CS)
-	if !ok {
-		return fmt.Errorf("circuit file is not a BN254 R1CS")
+	r1cs, ok := ccs.(*csbls.R1CS)
+	if !ok || r1cs.Field().Cmp(ecc.BLS12_381.ScalarField()) != 0 {
+		return fmt.Errorf("circuit file is not a BLS12-381 R1CS")
 	}
 	if len(r1cs.GetCommitments().CommitmentIndexes()) != 0 {
 		return fmt.Errorf("Phase2 setup does not support R1CS commitments")
@@ -338,14 +306,11 @@ func CeremonyInit(r1csPath, ptauPath, outDir string) error {
 	}
 
 	started := time.Now()
-	phase1, err := ReadPhase1(ptauPath, power)
+	phase1, err := ReadBLS381Phase1(ptauPath, power)
 	if err != nil {
 		return err
 	}
 	if err := checkPhase1Domain(r1cs, phase1); err != nil {
-		return err
-	}
-	if err := checkPtauPoints(phase1); err != nil {
 		return err
 	}
 	if err := checkPtauPairings(phase1); err != nil {
@@ -631,7 +596,7 @@ func CeremonyVerify(dir, ptauPath, r1csPath string, record bool) error {
 		if ptauPath == "" || r1csPath == "" {
 			return fmt.Errorf("ptau and r1cs must be provided together for init recomputation")
 		}
-		if err := verifyCeremonyInputs(dir, transcript, ptauPath, r1csPath, chain.initialState); err != nil {
+		if _, err := verifyCeremonyInputs(dir, transcript, ptauPath, r1csPath, chain.initialState); err != nil {
 			return err
 		}
 	}
@@ -659,48 +624,57 @@ func checkInitialPublicKey(state *mpcsetup.Phase2) error {
 	return nil
 }
 
+type ceremonyInputs struct {
+	r1cs        *csbls.R1CS
+	phase1      *mpcsetup.SrsCommons
+	evaluations mpcsetup.Phase2Evaluations
+}
+
 // verifyCeremonyInputs recomputes the whole initial state and evaluations from
 // the pinned R1CS and ptau and compares them byte for byte with the
 // transcript directory. The initial v0.16 state is deterministic.
-func verifyCeremonyInputs(dir string, transcript *CeremonyTranscript, ptauPath, r1csPath string, initial *mpcsetup.Phase2) error {
+func verifyCeremonyInputs(dir string, transcript *CeremonyTranscript, ptauPath, r1csPath string, initial *mpcsetup.Phase2) (*ceremonyInputs, error) {
 	ptauSha256, _, err := sha256File(ptauPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if transcript.PtauSha256 != ptauSha256 {
-		return fmt.Errorf("ptau sha256 %s does not match transcript %s", ptauSha256, transcript.PtauSha256)
+		return nil, fmt.Errorf("ptau sha256 %s does not match transcript %s", ptauSha256, transcript.PtauSha256)
 	}
 	r1csSha256, _, err := sha256File(r1csPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if transcript.CircuitSha256 != r1csSha256 {
-		return fmt.Errorf("r1cs sha256 %s does not match transcript %s", r1csSha256, transcript.CircuitSha256)
+		return nil, fmt.Errorf("r1cs sha256 %s does not match transcript %s", r1csSha256, transcript.CircuitSha256)
 	}
-	ccs, err := ReadCircuit(ecc.BN254, r1csPath)
+	ccs, err := ReadCircuit(ecc.BLS12_381, r1csPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	r1cs, ok := ccs.(*csbn254.R1CS)
-	if !ok {
-		return fmt.Errorf("circuit file is not a BN254 R1CS")
+	r1cs, ok := ccs.(*csbls.R1CS)
+	if !ok || r1cs.Field().Cmp(ecc.BLS12_381.ScalarField()) != 0 {
+		return nil, fmt.Errorf("circuit file is not a BLS12-381 R1CS")
+	}
+	if len(r1cs.GetCommitments().CommitmentIndexes()) != 0 {
+		return nil, fmt.Errorf("Phase2 setup does not support R1CS commitments")
 	}
 	if r1cs.GetNbConstraints() != transcript.Constraints || ceremonyDomainPower(r1cs) != transcript.DomainPower {
-		return fmt.Errorf("r1cs shape does not match the transcript record")
+		return nil, fmt.Errorf("r1cs shape does not match the transcript record")
 	}
 	if transcript.DomainPower < ceremonyMinimumDomainPower {
-		return fmt.Errorf("transcript domain power %d is below the supported minimum %d", transcript.DomainPower, ceremonyMinimumDomainPower)
+		return nil, fmt.Errorf("transcript domain power %d is below the supported minimum %d", transcript.DomainPower, ceremonyMinimumDomainPower)
 	}
-	phase1, err := ReadPhase1(ptauPath, transcript.DomainPower)
+	phase1, err := ReadBLS381Phase1(ptauPath, transcript.DomainPower)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if err := checkPhase1Domain(r1cs, phase1); err != nil {
+		return nil, err
 	}
 	algebraStarted := time.Now()
-	if err := checkPtauPoints(phase1); err != nil {
-		return err
-	}
 	if err := checkPtauPairings(phase1); err != nil {
-		return err
+		return nil, err
 	}
 	fmt.Printf("[ceremony] phase1 prefix verified through domain power %d in %s\n", transcript.DomainPower, time.Since(algebraStarted))
 	started := time.Now()
@@ -708,33 +682,33 @@ func verifyCeremonyInputs(dir string, transcript *CeremonyTranscript, ptauPath, 
 	evaluations := initState.Initialize(r1cs, phase1)
 	fmt.Printf("[ceremony] init recomputed in %s\n", time.Since(started))
 	if err := checkInitialPublicKey(initial); err != nil {
-		return err
+		return nil, err
 	}
 
 	var encodedState bytes.Buffer
 	if _, err := initState.WriteTo(&encodedState); err != nil {
-		return err
+		return nil, err
 	}
 	challengeBytes, err := os.ReadFile(filepath.Join(dir, ceremonyChallengeName))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !bytes.Equal(challengeBytes, encodedState.Bytes()) {
-		return fmt.Errorf("%s is not the initial state of the pinned R1CS and ptau", ceremonyChallengeName)
+		return nil, fmt.Errorf("%s is not the initial state of the pinned R1CS and ptau", ceremonyChallengeName)
 	}
 	var encodedEvaluations bytes.Buffer
 	if _, err := evaluations.WriteTo(&encodedEvaluations); err != nil {
-		return err
+		return nil, err
 	}
 	evaluationsBytes, err := os.ReadFile(filepath.Join(dir, CeremonyEvaluationsPath))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !bytes.Equal(evaluationsBytes, encodedEvaluations.Bytes()) {
-		return fmt.Errorf("%s is not derived from the pinned R1CS and ptau", CeremonyEvaluationsPath)
+		return nil, fmt.Errorf("%s is not derived from the pinned R1CS and ptau", CeremonyEvaluationsPath)
 	}
 	fmt.Printf("[ceremony] initial challenge and evaluations match the pinned inputs\n")
-	return nil
+	return &ceremonyInputs{r1cs, phase1, evaluations}, nil
 }
 
 // CeremonyExport verifies the transcript chain, binds it to the pinned ptau
@@ -758,47 +732,14 @@ func CeremonyExport(dir, ptauPath, r1csPath, keystoreOut string) error {
 	if transcript.InitialHash != chain.initialHash {
 		return fmt.Errorf("transcript initial hash does not match %s", ceremonyChallengeName)
 	}
-	if err := verifyCeremonyInputs(dir, transcript, ptauPath, r1csPath, chain.initialState); err != nil {
-		return err
-	}
-	finalState := chain.finalState
-
-	if err := checkEvaluationsBounds(filepath.Join(dir, CeremonyEvaluationsPath)); err != nil {
-		return err
-	}
-	evaluationsFile, err := os.Open(filepath.Join(dir, CeremonyEvaluationsPath))
+	inputs, err := verifyCeremonyInputs(dir, transcript, ptauPath, r1csPath, chain.initialState)
 	if err != nil {
 		return err
 	}
-	var evaluations mpcsetup.Phase2Evaluations
-	_, err = evaluations.ReadFrom(evaluationsFile)
-	closeErr := evaluationsFile.Close()
-	if err != nil {
-		return fmt.Errorf("decode %s: %w", CeremonyEvaluationsPath, err)
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-
-	// Seal derives the FFT domain from the full prefix.
-	phase1, err := ReadPhase1(ptauPath, transcript.DomainPower)
-	if err != nil {
-		return err
-	}
-	ccs, err := ReadCircuit(ecc.BN254, r1csPath)
-	if err != nil {
-		return err
-	}
-	r1cs, ok := ccs.(*csbn254.R1CS)
-	if !ok {
-		return fmt.Errorf("circuit file is not a BN254 R1CS")
-	}
+	// Seal the recomputed inputs. Never reopen the untrusted evaluations file
+	// or import the entire PTAU prefix a second time after verification.
 	extractStarted := time.Now()
-	if err := checkPhase1Domain(r1cs, phase1); err != nil {
-		return err
-	}
-	// Seal deterministically after the verified contributions. This CLI has no external beacon.
-	provingKey, verifyingKey := finalState.Seal(phase1, &evaluations, nil)
+	provingKey, verifyingKey := chain.finalState.Seal(inputs.phase1, &inputs.evaluations, nil)
 	fmt.Printf("[ceremony] keys extracted in %s\n", time.Since(extractStarted))
 
 	if err := os.MkdirAll(keystoreOut, 0o755); err != nil {
@@ -811,28 +752,20 @@ func CeremonyExport(dir, ptauPath, r1csPath, keystoreOut string) error {
 		return err
 	}
 	r1csOutPath := filepath.Join(keystoreOut, CIRCUIT_PATH)
-	if _, _, err := writeCeremonyFile(ccs, r1csOutPath); err != nil {
+	if _, _, err := writeCeremonyFile(inputs.r1cs, r1csOutPath); err != nil {
 		return err
 	}
 	r1csOutSha256, _, err := sha256File(r1csOutPath)
 	if err != nil {
 		return err
 	}
-	r1csSha256, _, err := sha256File(r1csPath)
-	if err != nil {
-		return err
-	}
-	if r1csOutSha256 != r1csSha256 {
+	if r1csOutSha256 != transcript.CircuitSha256 {
 		return fmt.Errorf("r1cs re-encoding is not byte-stable: %s encodes differently from %s", r1csPath, r1csOutPath)
-	}
-	ptauSha256, _, err := sha256File(ptauPath)
-	if err != nil {
-		return err
 	}
 	sums := CeremonyKeystoreSums{
 		Files:                 map[string]string{},
-		CircuitSha256:         r1csSha256,
-		PtauSha256:            ptauSha256,
+		CircuitSha256:         transcript.CircuitSha256,
+		PtauSha256:            transcript.PtauSha256,
 		FinalContributionHash: chain.finalHash,
 	}
 	for _, name := range []string{PK_PATH, VK_PATH, CIRCUIT_PATH} {
@@ -854,8 +787,9 @@ func CeremonyExport(dir, ptauPath, r1csPath, keystoreOut string) error {
 }
 
 type ptauSectionInfo struct {
-	id   uint32
-	size uint64
+	offset int64
+	id     uint32
+	size   uint64
 }
 
 // parsePtauSections decodes the ptau header and the interleaved section table.
@@ -865,6 +799,11 @@ func parsePtauSections(path string) (width, filePower, ceremonyPower uint32, mod
 		return 0, 0, 0, false, nil, err
 	}
 	defer f.Close()
+	return readPtauSections(f, fp.Modulus())
+}
+
+func readPtauSections(f *os.File, modulusExpected *big.Int) (width, filePower, ceremonyPower uint32, modulusMatches bool, sections []ptauSectionInfo, err error) {
+	fieldBytes := (modulusExpected.BitLen() + 7) / 8
 	var magic [4]byte
 	if _, err = io.ReadFull(f, magic[:]); err != nil || string(magic[:]) != "ptau" {
 		return 0, 0, 0, false, nil, fmt.Errorf("invalid ptau header")
@@ -895,10 +834,10 @@ func parsePtauSections(path string) (width, filePower, ceremonyPower uint32, mod
 		}
 		seenSections[id] = true
 		if id == 1 {
-			if size != 44 {
+			if size != uint64(fieldBytes+12) {
 				return 0, 0, 0, false, nil, fmt.Errorf("invalid ptau curve header")
 			}
-			var modulus [32]byte
+			modulus := make([]byte, fieldBytes)
 			if binary.Read(f, binary.LittleEndian, &width) != nil {
 				return 0, 0, 0, false, nil, fmt.Errorf("invalid field width")
 			}
@@ -908,17 +847,17 @@ func parsePtauSections(path string) (width, filePower, ceremonyPower uint32, mod
 			if binary.Read(f, binary.LittleEndian, &filePower) != nil || binary.Read(f, binary.LittleEndian, &ceremonyPower) != nil {
 				return 0, 0, 0, false, nil, fmt.Errorf("invalid power")
 			}
-			for i := 0; i < 16; i++ {
-				modulus[i], modulus[31-i] = modulus[31-i], modulus[i]
+			for i := 0; i < fieldBytes/2; i++ {
+				modulus[i], modulus[fieldBytes-1-i] = modulus[fieldBytes-1-i], modulus[i]
 			}
-			modulusMatches = new(big.Int).SetBytes(modulus[:]).Cmp(fp.Modulus()) == 0
+			modulusMatches = new(big.Int).SetBytes(modulus[:]).Cmp(modulusExpected) == 0
 			sawHeader = true
 		} else {
 			if _, err = f.Seek(int64(size), io.SeekCurrent); err != nil {
 				return 0, 0, 0, false, nil, err
 			}
 		}
-		sections = append(sections, ptauSectionInfo{id: id, size: size})
+		sections = append(sections, ptauSectionInfo{offset: pos, id: id, size: size})
 	}
 	if !sawHeader {
 		return 0, 0, 0, false, nil, fmt.Errorf("missing ptau curve header section 1")
@@ -931,8 +870,8 @@ func ptauFilePower(path string) (uint32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("parse ptau header: %w", err)
 	}
-	if width != 32 {
-		return 0, fmt.Errorf("ptau field width %d is not 32", width)
+	if width != fp.Bytes {
+		return 0, fmt.Errorf("ptau field width %d is not %d", width, fp.Bytes)
 	}
 	return filePower, nil
 }
@@ -948,10 +887,10 @@ func CeremonyInspectPtau(ptauPath, expectedSha256 string, domainPower uint) erro
 	if err != nil {
 		return err
 	}
-	fmt.Printf("[ceremony] ptau width=%d file_power=%d ceremony_power=%d bn254_modulus=%t sections=%d\n",
+	fmt.Printf("[ceremony] ptau width=%d file_power=%d ceremony_power=%d bls12_381_modulus=%t sections=%d\n",
 		width, filePower, ceremonyPower, modulusMatches, len(sections))
-	if width != 32 || !modulusMatches {
-		return fmt.Errorf("ptau curve is not BN254")
+	if width != fp.Bytes || !modulusMatches {
+		return fmt.Errorf("ptau curve is not BLS12-381")
 	}
 	for _, section := range sections {
 		fmt.Printf("[ceremony] section %d size %d\n", section.id, section.size)
@@ -975,11 +914,8 @@ func CeremonyInspectPtau(ptauPath, expectedSha256 string, domainPower uint) erro
 	if inspectPower > uint(filePower) {
 		return fmt.Errorf("domain power %d exceeds the ptau file power %d", inspectPower, filePower)
 	}
-	phase1, err := ReadPhase1(ptauPath, inspectPower)
+	phase1, err := ReadBLS381Phase1(ptauPath, inspectPower)
 	if err != nil {
-		return err
-	}
-	if err := checkPtauPoints(phase1); err != nil {
 		return err
 	}
 	if err := checkPtauPairings(phase1); err != nil {
@@ -987,92 +923,6 @@ func CeremonyInspectPtau(ptauPath, expectedSha256 string, domainPower uint) erro
 	}
 	fmt.Printf("[ceremony] prefix verified through domain power %d: %d tau_g1, %d alpha_tau_g1, %d beta_tau_g1, %d tau_g2 points\n",
 		inspectPower, len(phase1.G1.Tau), len(phase1.G1.AlphaTau), len(phase1.G1.BetaTau), len(phase1.G2.Tau))
-	return nil
-}
-
-// runPointChecks runs check over all indices on the available cores and
-// returns the first failure.
-func runPointChecks(count int, check func(index int) error) error {
-	workers := runtime.GOMAXPROCS(0)
-	if workers > count {
-		workers = count
-	}
-	var firstErr error
-	var mutex sync.Mutex
-	var nextIndex atomic.Int64
-	var waitGroup sync.WaitGroup
-	for worker := 0; worker < workers; worker++ {
-		waitGroup.Add(1)
-		go func() {
-			defer waitGroup.Done()
-			for {
-				index := int(nextIndex.Add(1)) - 1
-				if index >= count {
-					return
-				}
-				if err := check(index); err != nil {
-					mutex.Lock()
-					if firstErr == nil {
-						firstErr = err
-					}
-					mutex.Unlock()
-					return
-				}
-			}
-		}()
-	}
-	waitGroup.Wait()
-	return firstErr
-}
-
-func checkPtauPoints(phase1 *mpcsetup.SrsCommons) error {
-	groups := []struct {
-		name   string
-		points []curve.G1Affine
-	}{
-		{"tau_g1", phase1.G1.Tau},
-		{"alpha_tau_g1", phase1.G1.AlphaTau},
-		{"beta_tau_g1", phase1.G1.BetaTau},
-	}
-	for _, group := range groups {
-		points := group.points
-		err := runPointChecks(len(points), func(i int) error {
-			if points[i].IsInfinity() {
-				return fmt.Errorf("%s point %d is the neutral element", group.name, i)
-			}
-			if !points[i].IsOnCurve() {
-				return fmt.Errorf("%s point %d is not on the curve", group.name, i)
-			}
-			if !points[i].IsInSubGroup() {
-				return fmt.Errorf("%s point %d is not in the subgroup", group.name, i)
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-	tau2 := phase1.G2.Tau
-	if err := runPointChecks(len(tau2), func(i int) error {
-		if tau2[i].IsInfinity() {
-			return fmt.Errorf("tau_g2 point %d is the neutral element", i)
-		}
-		if !tau2[i].IsOnCurve() {
-			return fmt.Errorf("tau_g2 point %d is not on the curve", i)
-		}
-		if !tau2[i].IsInSubGroup() {
-			return fmt.Errorf("tau_g2 point %d is not in the subgroup", i)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	if phase1.G2.Beta.IsInfinity() {
-		return fmt.Errorf("beta_g2 is the neutral element")
-	}
-	if !phase1.G2.Beta.IsOnCurve() || !phase1.G2.Beta.IsInSubGroup() {
-		return fmt.Errorf("beta_g2 is not a valid subgroup point")
-	}
 	return nil
 }
 

@@ -14,17 +14,17 @@ import (
 
 	"github.com/cf/gnark-plonky2-verifier/types"
 	"github.com/consensys/gnark-crypto/ecc"
-	curve "github.com/consensys/gnark-crypto/ecc/bn254"
-	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
+	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
+	"github.com/consensys/gnark-crypto/ecc/bls12-381/fp"
 	gnarkgroth16 "github.com/consensys/gnark/backend/groth16"
-	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
+	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	"github.com/consensys/gnark/frontend"
 	r1csbuilder "github.com/consensys/gnark/frontend/cs/r1cs"
 )
 
 type ceremonyToyCircuit struct {
 	X    frontend.Variable
-	Y    frontend.Variable `gnark:",public"`
+	Y, Z frontend.Variable `gnark:",public"`
 	muls int
 }
 
@@ -34,6 +34,7 @@ func (c *ceremonyToyCircuit) Define(api frontend.API) error {
 		value = api.Mul(value, c.X)
 	}
 	api.AssertIsEqual(value, c.Y)
+	api.AssertIsEqual(api.Add(c.X, 1), c.Z)
 	return nil
 }
 
@@ -41,12 +42,12 @@ const ceremonyToyMuls = 9
 
 func ceremonyToyAssignment() *ceremonyToyCircuit {
 	expected := new(big.Int).Exp(big.NewInt(3), big.NewInt(ceremonyToyMuls+1), nil)
-	return &ceremonyToyCircuit{X: 3, Y: expected, muls: ceremonyToyMuls}
+	return &ceremonyToyCircuit{X: 3, Y: expected, Z: 4, muls: ceremonyToyMuls}
 }
 
 // writePtauFile serializes a fresh Phase 1 contribution into the snarkjs ptau
 // layout; coordinates are written as little-endian Montgomery limbs, which is
-// the encoding ReadPhase1 decodes.
+// the encoding ReadBLS381Phase1 decodes.
 func writePtauFile(t *testing.T, path string, power int) {
 	t.Helper()
 	initial := mpcsetup.NewPhase1(1 << power)
@@ -73,7 +74,7 @@ func writePtauFileFromPhase1(t *testing.T, path string, power int, phase1 *mpcse
 		}
 	}
 	writeElement := func(e *fp.Element) {
-		for i := 0; i < 4; i++ {
+		for i := 0; i < len(e); i++ {
 			writeU64(e[i])
 		}
 	}
@@ -93,12 +94,12 @@ func writePtauFileFromPhase1(t *testing.T, path string, power int, phase1 *mpcse
 	writeU32(6)
 	n := 1 << power
 	writeU32(1)
-	writeU64(44)
-	writeU32(32)
-	var modulusBytes [32]byte
+	writeU64(fp.Bytes + 12)
+	writeU32(fp.Bytes)
+	var modulusBytes [fp.Bytes]byte
 	fp.Modulus().FillBytes(modulusBytes[:])
-	for i := 0; i < 16; i++ {
-		modulusBytes[i], modulusBytes[31-i] = modulusBytes[31-i], modulusBytes[i]
+	for i := 0; i < fp.Bytes/2; i++ {
+		modulusBytes[i], modulusBytes[fp.Bytes-1-i] = modulusBytes[fp.Bytes-1-i], modulusBytes[i]
 	}
 	if _, err := f.Write(modulusBytes[:]); err != nil {
 		t.Fatal(err)
@@ -106,27 +107,27 @@ func writePtauFileFromPhase1(t *testing.T, path string, power int, phase1 *mpcse
 	writeU32(uint32(power))
 	writeU32(uint32(power))
 	writeU32(2)
-	writeU64(uint64((2*n - 1) * 64))
+	writeU64(uint64((2*n - 1) * curve.SizeOfG1AffineUncompressed))
 	for i := range phase1.G1.Tau {
 		writeG1(&phase1.G1.Tau[i])
 	}
 	writeU32(3)
-	writeU64(uint64(n * 128))
+	writeU64(uint64(n * curve.SizeOfG2AffineUncompressed))
 	for i := range phase1.G2.Tau {
 		writeG2(&phase1.G2.Tau[i])
 	}
 	writeU32(4)
-	writeU64(uint64(n * 64))
+	writeU64(uint64(n * curve.SizeOfG1AffineUncompressed))
 	for i := range phase1.G1.AlphaTau {
 		writeG1(&phase1.G1.AlphaTau[i])
 	}
 	writeU32(5)
-	writeU64(uint64(n * 64))
+	writeU64(uint64(n * curve.SizeOfG1AffineUncompressed))
 	for i := range phase1.G1.BetaTau {
 		writeG1(&phase1.G1.BetaTau[i])
 	}
 	writeU32(6)
-	writeU64(128)
+	writeU64(curve.SizeOfG2AffineUncompressed)
 	writeG2(&phase1.G2.Beta)
 }
 
@@ -150,7 +151,7 @@ func TestCeremonyChainFlow(t *testing.T) {
 	contributorB := filepath.Join(dir, "contributor-b")
 	keystoreOut := filepath.Join(dir, "keystore")
 
-	cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1csbuilder.NewBuilder, &ceremonyToyCircuit{muls: ceremonyToyMuls})
+	cs, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1csbuilder.NewBuilder, &ceremonyToyCircuit{muls: ceremonyToyMuls})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,20 +234,20 @@ func TestCeremonyChainFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loadedCs, err := ReadCircuit(ecc.BN254, filepath.Join(keystoreOut, CIRCUIT_PATH))
+	loadedCs, err := ReadCircuit(ecc.BLS12_381, filepath.Join(keystoreOut, CIRCUIT_PATH))
 	if err != nil {
 		t.Fatal(err)
 	}
-	loadedPk, err := ReadProvingKey(ecc.BN254, filepath.Join(keystoreOut, PK_PATH))
+	loadedPk, err := ReadProvingKey(ecc.BLS12_381, filepath.Join(keystoreOut, PK_PATH))
 	if err != nil {
 		t.Fatal(err)
 	}
-	loadedVk, err := ReadVerifyingKey(ecc.BN254, filepath.Join(keystoreOut, VK_PATH))
+	loadedVk, err := ReadVerifyingKey(ecc.BLS12_381, filepath.Join(keystoreOut, VK_PATH))
 	if err != nil {
 		t.Fatal(err)
 	}
 	assignment := ceremonyToyAssignment()
-	witness, err := frontend.NewWitness(assignment, ecc.BN254.ScalarField())
+	witness, err := frontend.NewWitness(assignment, ecc.BLS12_381.ScalarField())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +288,7 @@ func buildCeremonyToyTranscript(t *testing.T, dir string) (circuitPath, ptauPath
 	circuitPath = filepath.Join(dir, "circuit_groth16.bin")
 	ptauPath = filepath.Join(dir, "phase1.ptau")
 	transcriptDir = filepath.Join(dir, "transcript")
-	cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1csbuilder.NewBuilder, &ceremonyToyCircuit{muls: ceremonyToyMuls})
+	cs, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1csbuilder.NewBuilder, &ceremonyToyCircuit{muls: ceremonyToyMuls})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +308,7 @@ func TestCeremonyExportBinding(t *testing.T) {
 	ptauOtherPath := filepath.Join(dir, "phase1_other.ptau")
 	transcriptOtherDir := filepath.Join(dir, "transcript_other")
 	transcriptEmptyDir := filepath.Join(dir, "transcript_empty")
-	cs, err := ReadCircuit(ecc.BN254, circuitPath)
+	cs, err := ReadCircuit(ecc.BLS12_381, circuitPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +395,7 @@ func TestCeremonyExportBinding(t *testing.T) {
 	}
 
 	forgedLen := bytes.Clone(originalB)
-	binary.BigEndian.PutUint32(forgedLen[34:38], 0xFFFFFFFF)
+	binary.BigEndian.PutUint32(forgedLen[2+curve.SizeOfG1AffineCompressed:], 0xFFFFFFFF)
 	forgedPath := filepath.Join(dir, "forged_response.bin")
 	if err := os.WriteFile(forgedPath, forgedLen, 0o644); err != nil {
 		t.Fatal(err)
@@ -552,7 +553,7 @@ func TestCeremonyContributeProtectsOutputs(t *testing.T) {
 	}
 }
 
-// overwritePtauPoint copies the 64-byte encoding of sourceIndex over
+// overwritePtauPoint copies the 96-byte encoding of sourceIndex over
 // victimIndex inside one G1 section of a raw ptau file: a valid subgroup
 // point that still breaks the successor chain.
 func overwritePtauPoint(t *testing.T, path string, sectionOffset, victimIndex, sourceIndex int) {
@@ -561,8 +562,8 @@ func overwritePtauPoint(t *testing.T, path string, sectionOffset, victimIndex, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	copy(raw[sectionOffset+64*victimIndex:sectionOffset+64*(victimIndex+1)],
-		raw[sectionOffset+64*sourceIndex:sectionOffset+64*(sourceIndex+1)])
+	copy(raw[sectionOffset+curve.SizeOfG1AffineUncompressed*victimIndex:sectionOffset+curve.SizeOfG1AffineUncompressed*(victimIndex+1)],
+		raw[sectionOffset+curve.SizeOfG1AffineUncompressed*sourceIndex:sectionOffset+curve.SizeOfG1AffineUncompressed*(sourceIndex+1)])
 	if err := os.WriteFile(path, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -580,17 +581,17 @@ func TestCeremonyInspectPtauFullPrefix(t *testing.T) {
 		t.Fatal("inspect accepted a domain power above the file power")
 	}
 
-	// Section offsets in the writePtauFile layout: tau_g1 starts at 80,
+	// Section offsets in the writePtauFile layout: tau_g1 starts at 96,
 	// tau_g2 follows after (2n-1) G1 points plus a 12-byte section header,
 	// alpha_tau_g1 after n G2 points plus another header.
 	n := 1 << power
-	alphaOffset := 80 + 64*(2*n-1) + 12 + 128*n + 12
+	alphaOffset := 96 + 96*(2*n-1) + 12 + 192*n + 12
 
 	// Index 300 lies beyond the 256-point prefix a power-8 spot check would
 	// cover, so only a full-range check catches these corruptions.
 	tauTampered := filepath.Join(dir, "tau_tampered.ptau")
 	copyCeremonyFile(t, ptauPath, tauTampered)
-	overwritePtauPoint(t, tauTampered, 80, 300, 301)
+	overwritePtauPoint(t, tauTampered, 96, 300, 301)
 	err := CeremonyInspectPtau(tauTampered, "", power)
 	if err == nil || !strings.Contains(err.Error(), "tau powers in G1 are not a successor chain") {
 		t.Fatalf("corrupted tau power beyond the power-8 prefix accepted or wrong error: %v", err)
@@ -622,7 +623,7 @@ func TestCeremonyInspectPtauRejectsNeutralParameters(t *testing.T) {
 	allZeroPath := filepath.Join(dir, "all_zero.ptau")
 	writePtauFileFromPhase1(t, allZeroPath, power, &neutral)
 	err := CeremonyInspectPtau(allZeroPath, "", power)
-	if err == nil || !strings.Contains(err.Error(), "neutral element") {
+	if err == nil || !strings.Contains(err.Error(), "invalid G1 point") {
 		t.Fatalf("all-zero ptau accepted or wrong error: %v", err)
 	}
 
@@ -634,13 +635,13 @@ func TestCeremonyInspectPtauRejectsNeutralParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zeroPoint := make([]byte, 64)
-	copy(raw[80+64*5:80+64*6], zeroPoint)
+	zeroPoint := make([]byte, 96)
+	copy(raw[96+96*5:96+96*6], zeroPoint)
 	if err := os.WriteFile(neutralSplice, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	err = CeremonyInspectPtau(neutralSplice, "", power)
-	if err == nil || !strings.Contains(err.Error(), "tau_g1 point 5 is the neutral element") {
+	if err == nil || !strings.Contains(err.Error(), "invalid G1 point in section 2 at 5") {
 		t.Fatalf("single neutral tau power accepted or wrong error: %v", err)
 	}
 }
@@ -714,19 +715,19 @@ func TestCeremonyRustExportedKeys(t *testing.T) {
 		t.Skip("set PSY_PHASE2_FIXTURE_OUT after Rust FFI integration")
 	}
 	keys := filepath.Join(output, "rust-keys")
-	ccs, err := ReadCircuit(ecc.BN254, filepath.Join(keys, CIRCUIT_PATH))
+	ccs, err := ReadCircuit(ecc.BLS12_381, filepath.Join(keys, CIRCUIT_PATH))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, err := ReadProvingKey(ecc.BN254, filepath.Join(keys, PK_PATH))
+	pk, err := ReadProvingKey(ecc.BLS12_381, filepath.Join(keys, PK_PATH))
 	if err != nil {
 		t.Fatal(err)
 	}
-	vk, err := ReadVerifyingKey(ecc.BN254, filepath.Join(keys, VK_PATH))
+	vk, err := ReadVerifyingKey(ecc.BLS12_381, filepath.Join(keys, VK_PATH))
 	if err != nil {
 		t.Fatal(err)
 	}
-	witness, err := frontend.NewWitness(ceremonyToyAssignment(), ecc.BN254.ScalarField())
+	witness, err := frontend.NewWitness(ceremonyToyAssignment(), ecc.BLS12_381.ScalarField())
 	if err != nil {
 		t.Fatal(err)
 	}

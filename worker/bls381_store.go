@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"path/filepath"
 	"sync"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	g16 "github.com/consensys/gnark/backend/groth16/bls12-381"
+	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	cs "github.com/consensys/gnark/constraint/bls12-381"
 )
 
@@ -75,7 +77,17 @@ func setupBLS(cc *cs.R1CS, dir, phase1 string) error {
 			return err
 		}
 	} else {
-		return fmt.Errorf("BLS12-381 Phase 1 setup unavailable")
+		n := cc.GetNbConstraints()
+		p, err := ReadBLS381Phase1(phase1, uint(bits.Len(uint(n-1))))
+		if err != nil {
+			return err
+		}
+		// Local Phase 2, not a multi-party ceremony.
+		var response mpcsetup.Phase2
+		evals := response.Initialize(cc, p)
+		response.Contribute()
+		proving, verifying := response.Seal(p, &evals, nil)
+		pk, vk = *proving.(*g16.ProvingKey), *verifying.(*g16.VerifyingKey)
 	}
 	blsStores.Delete(filepath.Clean(dir))
 	if err := WriteCircuit(cc, filepath.Join(dir, CIRCUIT_PATH)); err != nil {
