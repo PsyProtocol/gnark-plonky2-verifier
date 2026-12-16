@@ -32,7 +32,7 @@ func TestBLS381Proof(t *testing.T) {
 	}
 	cc := r.(*cs.R1CS)
 	dir := t.TempDir()
-	if err := setupBLS(cc, dir, ""); err != nil {
+	if _, err := setupBLS(cc, dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := InitializeBLS381(dir); err != nil {

@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -96,7 +97,7 @@ func ReadPublicInputs(CURVE_ID ecc.ID, path string) (witness.Witness, error) {
 	return witness, nil
 }
 
-func WriteProvingKey(pk groth16.ProvingKey, path string) error {
+func WriteProvingKey(pk groth16.ProvingKey, path string) (err error) {
 	if pk == nil {
 		return fmt.Errorf("pk is not initialized")
 	}
@@ -105,12 +106,18 @@ func WriteProvingKey(pk groth16.ProvingKey, path string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
-	defer pkFile.Close()
+	defer func() { err = errors.Join(err, pkFile.Close()) }()
 
-	if _, err := pk.WriteTo(pkFile); err != nil {
+	// gnark emits individual compressed points. Batch writes without changing
+	// the on-disk encoding or skipping validation when the key is read.
+	out := bufio.NewWriterSize(pkFile, 256<<10)
+	_, err = pk.WriteTo(out)
+	if err == nil {
+		err = out.Flush()
+	}
+	if err != nil {
 		return fmt.Errorf("failed to write pk to file: %w", err)
 	}
-
 	return nil
 }
 
@@ -130,7 +137,7 @@ func ReadProvingKey(CURVE_ID ecc.ID, path string) (groth16.ProvingKey, error) {
 	return pk, nil
 }
 
-func WriteVerifyingKey(vk groth16.VerifyingKey, path string) error {
+func WriteVerifyingKey(vk groth16.VerifyingKey, path string) (err error) {
 	if vk == nil {
 		return fmt.Errorf("vk is not initialized")
 	}
@@ -139,7 +146,7 @@ func WriteVerifyingKey(vk groth16.VerifyingKey, path string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
-	defer vkFile.Close()
+	defer func() { err = errors.Join(err, vkFile.Close()) }()
 
 	if _, err := vk.WriteTo(vkFile); err != nil {
 		return fmt.Errorf("failed to write vk to file: %w", err)
@@ -184,7 +191,7 @@ func ReadCircuit(CURVE_ID ecc.ID, path string) (constraint.ConstraintSystem, err
 	return r1cs, nil
 }
 
-func WriteCircuit(r1cs constraint.ConstraintSystem, path string) error {
+func WriteCircuit(r1cs constraint.ConstraintSystem, path string) (err error) {
 	if r1cs == nil {
 		return fmt.Errorf("r1cs is not initialized")
 	}
@@ -193,7 +200,7 @@ func WriteCircuit(r1cs constraint.ConstraintSystem, path string) error {
 	if err != nil {
 		return fmt.Errorf("failed to circuit file: %w", err)
 	}
-	defer circuitFile.Close()
+	defer func() { err = errors.Join(err, circuitFile.Close()) }()
 
 	if _, err := r1cs.WriteTo(circuitFile); err != nil {
 		return fmt.Errorf("failed to write circuit to file: %w", err)

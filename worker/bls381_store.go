@@ -39,13 +39,34 @@ type blsStore struct {
 	vk *g16.VerifyingKey
 }
 
-var blsStores sync.Map
+// One load per directory. Concurrent readers share the same result, including
+// an error, but a later attempt can retry after the files are repaired.
+type blsEntry struct {
+	load func() (*blsStore, error)
+}
+
+var blsStores sync.Map // absolute directory -> *blsEntry
 
 func loadBLS(dir string) (*blsStore, error) {
-	dir = filepath.Clean(dir)
-	if v, ok := blsStores.Load(dir); ok {
-		return v.(*blsStore), nil
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
 	}
+	entry, ok := blsStores.Load(dir)
+	if !ok {
+		pending := &blsEntry{load: sync.OnceValues(func() (*blsStore, error) {
+			return readBLS(dir)
+		})}
+		entry, _ = blsStores.LoadOrStore(dir, pending)
+	}
+	store, err := entry.(*blsEntry).load()
+	if err != nil {
+		blsStores.CompareAndDelete(dir, entry)
+	}
+	return store, err
+}
+
+func readBLS(dir string) (*blsStore, error) {
 	cc, err := ReadCircuit(ecc.BLS12_381, filepath.Join(dir, CIRCUIT_PATH))
 	if err != nil {
 		return nil, err
@@ -62,25 +83,25 @@ func loadBLS(dir string) (*blsStore, error) {
 		return nil, err
 	}
 	s := &blsStore{cc.(*cs.R1CS), pk.(*g16.ProvingKey), vk.(*g16.VerifyingKey)}
-	blsStores.Store(dir, s)
 	return s, nil
 }
 
-func setupBLS(cc *cs.R1CS, dir, phase1 string) error {
+// Return the keys to an immediate prover without retaining setup-only directories.
+func setupBLS(cc *cs.R1CS, dir, phase1 string) (*blsStore, error) {
 	if len(cc.GetCommitments().CommitmentIndexes()) != 0 {
-		return fmt.Errorf("BLS bridge proofs require zero commitments")
+		return nil, fmt.Errorf("BLS bridge proofs require zero commitments")
 	}
 	var pk g16.ProvingKey
 	var vk g16.VerifyingKey
 	if phase1 == "" {
 		if err := g16.Setup(cc, &pk, &vk); err != nil {
-			return err
+			return nil, err
 		}
 	} else {
 		n := cc.GetNbConstraints()
 		p, err := ReadBLS381Phase1(phase1, uint(bits.Len(uint(n-1))))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// Local Phase 2, not a multi-party ceremony.
 		var response mpcsetup.Phase2
@@ -89,17 +110,21 @@ func setupBLS(cc *cs.R1CS, dir, phase1 string) error {
 		proving, verifying := response.Seal(p, &evals, nil)
 		pk, vk = *proving.(*g16.ProvingKey), *verifying.(*g16.VerifyingKey)
 	}
-	blsStores.Delete(filepath.Clean(dir))
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	blsStores.Delete(dir)
 	if err := WriteCircuit(cc, filepath.Join(dir, CIRCUIT_PATH)); err != nil {
-		return err
+		return nil, err
 	}
 	if err := WriteVerifyingKey(&vk, filepath.Join(dir, VK_PATH)); err != nil {
-		return err
+		return nil, err
 	}
 	if err := WriteProvingKey(&pk, filepath.Join(dir, PK_PATH)); err != nil {
-		return err
+		return nil, err
 	}
-	return nil
+	return &blsStore{cc: cc, pk: &pk, vk: &vk}, nil
 }
 
 func blsProofJSON(p *g16.Proof, d [32]byte) ([]byte, error) {

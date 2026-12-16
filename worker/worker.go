@@ -237,7 +237,11 @@ func initKeyStorePath(keystore_path string) {
 	}
 }
 
-func setupJSON(curve ecc.ID, common string, proof string, verifierData string, keystorePath string, phase1Path string) error {
+func setupJSON(curve ecc.ID, common, proof, verifierData, keystorePath, phase1Path string) error {
+	if curve == ecc.BLS12_381 {
+		_, err := setupBLSJSON(common, proof, verifierData, keystorePath, phase1Path)
+		return err
+	}
 	circuit, _, err := circuitFromJSON(curve, common, proof, verifierData)
 	if err != nil {
 		return err
@@ -245,22 +249,30 @@ func setupJSON(curve ecc.ID, common string, proof string, verifierData string, k
 	if err := os.MkdirAll(keystorePath, 0755); err != nil {
 		return err
 	}
-	if curve == ecc.BLS12_381 {
-		if CheckKeysExist(keystorePath) {
-			if phase1Path != "" {
-				return fmt.Errorf("Phase 1 requires a fresh keystore")
-			}
-			_, err := loadBLS(keystorePath)
-			return err
-		}
-		cc, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, circuit)
-		if err != nil {
-			return err
-		}
-		return setupBLS(cc.(*csbls12381.R1CS), keystorePath, phase1Path)
-	}
 	_, _, _, err = setup(circuit, keystorePath, phase1Path)
 	return err
+}
+
+func setupBLSJSON(common, proof, verifierData, dir, phase1 string) (*blsStore, error) {
+	circuit, _, err := circuitFromJSON(ecc.BLS12_381, common, proof, verifierData)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, err
+	}
+	if CheckKeysExist(dir) {
+		if phase1 != "" {
+			return nil, fmt.Errorf("Phase 1 requires a fresh keystore")
+		}
+		// Validate an existing keystore without populating the prover cache.
+		return readBLS(dir)
+	}
+	cc, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, circuit)
+	if err != nil {
+		return nil, err
+	}
+	return setupBLS(cc.(*csbls12381.R1CS), dir, phase1)
 }
 
 func generateProof(curve ecc.ID, common_circuit_data string, proof_with_public_inputs string, verifier_only_circuit_data string, keystore_path string, phase1Path string) (string, string) {
@@ -272,12 +284,12 @@ func generateProof(curve ecc.ID, common_circuit_data string, proof_with_public_i
 		return "error: " + err.Error(), ""
 	}
 	if curve == ecc.BLS12_381 {
+		var s *blsStore
 		if phase1Path != "" {
-			if err := setupJSON(curve, common_circuit_data, proof_with_public_inputs, verifier_only_circuit_data, keystore_path, phase1Path); err != nil {
-				return "error: " + err.Error(), ""
-			}
+			s, err = setupBLSJSON(common_circuit_data, proof_with_public_inputs, verifier_only_circuit_data, keystore_path, phase1Path)
+		} else {
+			s, err = loadBLS(keystore_path)
 		}
-		s, err := loadBLS(keystore_path)
 		if err != nil {
 			return "error: " + err.Error(), ""
 		}

@@ -185,7 +185,7 @@ func checkBLS381Ptau(t *testing.T, path string, raw []byte) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := setupBLS(cc, dir, path); err != nil {
+	if _, err := setupBLS(cc, dir, path); err != nil {
 		t.Fatal(err)
 	}
 	store, err := loadBLS(dir)
