@@ -31,7 +31,7 @@ func (circuit *TestFriCircuit) Define(api frontend.API) error {
 	friChip := fri.NewChip(api, &commonCircuitData, &commonCircuitData.FriParams)
 	challengerChip := challenger.NewChip(api)
 
-	challengerChip.ObserveBN254Hash(verifierOnlyCircuitData.CircuitDigest)
+	challengerChip.ObserveNativeHash(verifierOnlyCircuitData.CircuitDigest)
 	challengerChip.ObserveHash(poseidonChip.HashNoPad(proofWithPis.PublicInputs))
 	challengerChip.ObserveCap(proofWithPis.Proof.WiresCap)
 	plonkBetas := challengerChip.GetNChallenges(commonCircuitData.Config.NumChallenges) // For plonk betas

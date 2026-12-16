@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cf/gnark-plonky2-verifier/types"
 	"github.com/consensys/gnark-crypto/ecc"
 	curve "github.com/consensys/gnark-crypto/ecc/bn254"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
@@ -658,10 +659,18 @@ func TestCompileCircuitJSON(t *testing.T) {
 		return string(raw)
 	}
 	common := read("common_circuit_data.json")
+	metadata, err := types.ParseCommonCircuitData(common)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compile := CompileCircuitJSON
+	if metadata.TranscriptVersion == types.BN254PoseidonV1 || metadata.TranscriptVersion == "" {
+		compile = CompileCircuitJSONBN254
+	}
 	proof := read("proof_with_public_inputs.json")
 	verifier := read("verifier_only_circuit_data.json")
 	output := filepath.Join(t.TempDir(), "compiled")
-	if err := CompileCircuitJSON(common, proof, verifier, output); err != nil {
+	if err := compile(common, proof, verifier, output); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{CIRCUIT_PATH, "common_circuit_data.json", "proof_with_public_inputs.json", "verifier_only_circuit_data.json", "sha256sums.json"} {
@@ -679,7 +688,7 @@ func TestCompileCircuitJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := CompileCircuitJSON(common, proof, verifier, output); err == nil {
+	if err := compile(common, proof, verifier, output); err == nil {
 		t.Fatal("compilation overwrote existing output")
 	}
 	after, _, err := sha256File(filepath.Join(output, CIRCUIT_PATH))

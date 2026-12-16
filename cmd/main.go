@@ -10,12 +10,8 @@ typedef struct {
 */
 import "C"
 import (
-	"bytes"
 	"fmt"
 	"os"
-
-	"github.com/consensys/gnark-crypto/ecc"
-	gnarkgroth16 "github.com/consensys/gnark/backend/groth16"
 
 	"github.com/cf/gnark-plonky2-verifier/worker"
 )
@@ -32,89 +28,135 @@ func newGroth16ProofWithVK(proof string, vk string) *C.Groth16ProofWithVK {
 	return cProofWithVk
 }
 
-//export GenerateGroth16Proof
-func GenerateGroth16Proof(common_circuit_data *C.char, proof_with_public_inputs *C.char, verifier_only_circuit_data *C.char, keystore_path *C.char) *C.Groth16ProofWithVK {
+func proofResult(action func() (string, string)) (result *C.Groth16ProofWithVK) {
 	defer func() {
 		if r := recover(); r != nil {
-			panic(fmt.Sprintf("GenerateGroth16Proof panic escaped recover: %v", r))
+			result = newGroth16ProofWithVK(fmt.Sprintf("error: %v", r), "")
 		}
 	}()
-
-	proofStr := ""
-	vkStr := ""
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				proofStr = fmt.Sprintf("error: %v", r)
-				vkStr = ""
-			}
-		}()
-		proofStr, vkStr = worker.GenerateProof(
-			C.GoString(common_circuit_data),
-			C.GoString(proof_with_public_inputs),
-			C.GoString(verifier_only_circuit_data),
-			C.GoString(keystore_path),
-		)
-	}()
-
-	return newGroth16ProofWithVK(proofStr, vkStr)
+	return newGroth16ProofWithVK(action())
 }
 
-//export GenerateGroth16ProofFromJson
-func GenerateGroth16ProofFromJson(common_circuit_data_json *C.char, proof_with_public_inputs_json *C.char, verifier_only_circuit_data_json *C.char, keystore_path *C.char) *C.Groth16ProofWithVK {
+func setupResult(action func() error) (result *C.char) {
 	defer func() {
 		if r := recover(); r != nil {
-			panic(fmt.Sprintf("GenerateGroth16ProofFromJson panic escaped recover: %v", r))
+			result = C.CString(fmt.Sprintf("error: %v", r))
 		}
 	}()
+	if err := action(); err != nil {
+		return C.CString("error: " + err.Error())
+	}
+	return C.CString("")
+}
 
-	proofStr := ""
-	vkStr := ""
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				proofStr = fmt.Sprintf("error: %v", r)
-				vkStr = ""
-			}
-		}()
-		proofStr, vkStr = worker.GenerateProof(
-			C.GoString(common_circuit_data_json),
-			C.GoString(proof_with_public_inputs_json),
-			C.GoString(verifier_only_circuit_data_json),
-			C.GoString(keystore_path),
-		)
-	}()
+//export SetupGroth16
+func SetupGroth16(common, proof, verifier, keystore *C.char) *C.char {
+	return SetupGroth16BLS381(common, proof, verifier, keystore)
+}
 
-	return newGroth16ProofWithVK(proofStr, vkStr)
+//export SetupGroth16BLS381
+func SetupGroth16BLS381(common, proof, verifier, keystore *C.char) *C.char {
+	return setupResult(func() error {
+		return worker.SetupJSONBLS381(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore))
+	})
+}
+
+//export SetupGroth16BN254
+func SetupGroth16BN254(common, proof, verifier, keystore *C.char) *C.char {
+	return setupResult(func() error {
+		return worker.SetupJSONBN254(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore))
+	})
+}
+
+//export SetupGroth16FromPhase1
+func SetupGroth16FromPhase1(common, proof, verifier, keystore, phase1 *C.char) *C.char {
+	return SetupGroth16FromPhase1BLS381(common, proof, verifier, keystore, phase1)
+}
+
+//export SetupGroth16FromPhase1BLS381
+func SetupGroth16FromPhase1BLS381(common, proof, verifier, keystore, phase1 *C.char) *C.char {
+	return setupResult(func() error {
+		return worker.SetupFromPhase1JSONBLS381(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore), C.GoString(phase1))
+	})
+}
+
+//export SetupGroth16FromPhase1BN254
+func SetupGroth16FromPhase1BN254(common, proof, verifier, keystore, phase1 *C.char) *C.char {
+	return setupResult(func() error {
+		return worker.SetupFromPhase1JSONBN254(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore), C.GoString(phase1))
+	})
+}
+
+//export GenerateGroth16Proof
+func GenerateGroth16Proof(common, proof, verifier, keystore *C.char) *C.Groth16ProofWithVK {
+	return GenerateGroth16ProofBLS381(common, proof, verifier, keystore)
+}
+
+//export GenerateGroth16ProofBLS381
+func GenerateGroth16ProofBLS381(common, proof, verifier, keystore *C.char) *C.Groth16ProofWithVK {
+	return proofResult(func() (string, string) {
+		return worker.GenerateProofBLS381(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore))
+	})
+}
+
+//export GenerateGroth16ProofBN254
+func GenerateGroth16ProofBN254(common, proof, verifier, keystore *C.char) *C.Groth16ProofWithVK {
+	return proofResult(func() (string, string) {
+		return worker.GenerateProofBN254(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore))
+	})
 }
 
 //export GenerateGroth16ProofFromPhase1
 func GenerateGroth16ProofFromPhase1(common, proof, verifier, keystore, phase1 *C.char) *C.Groth16ProofWithVK {
-	var proofStr, vkStr string
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				proofStr = fmt.Sprintf("error: %v", r)
-				vkStr = ""
-			}
-		}()
-		proofStr, vkStr = worker.GenerateProofFromPhase1(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore), C.GoString(phase1))
-	}()
-	return newGroth16ProofWithVK(proofStr, vkStr)
+	return GenerateGroth16ProofFromPhase1BLS381(common, proof, verifier, keystore, phase1)
 }
 
-//export SetupGroth16
-func SetupGroth16(common, proof, verifier, keystore *C.char) (result *C.char) {
-	defer func() { if r := recover(); r != nil { result = C.CString(fmt.Sprintf("error: %v", r)) } }()
-	if err := worker.SetupJSON(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore)); err != nil { return C.CString(fmt.Sprintf("error: %v", err)) }
-	return C.CString("")
+//export GenerateGroth16ProofFromPhase1BLS381
+func GenerateGroth16ProofFromPhase1BLS381(common, proof, verifier, keystore, phase1 *C.char) *C.Groth16ProofWithVK {
+	return proofResult(func() (string, string) {
+		return worker.GenerateProofFromPhase1BLS381(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore), C.GoString(phase1))
+	})
 }
 
-//export SetupGroth16FromPhase1
-func SetupGroth16FromPhase1(common, proof, verifier, keystore, phase1 *C.char) (result *C.char) {
-	defer func() { if r := recover(); r != nil { result = C.CString(fmt.Sprintf("error: %v", r)) } }()
-	if err := worker.SetupFromPhase1JSON(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore), C.GoString(phase1)); err != nil { return C.CString(fmt.Sprintf("error: %v", err)) }
-	return C.CString("")
+//export GenerateGroth16ProofFromPhase1BN254
+func GenerateGroth16ProofFromPhase1BN254(common, proof, verifier, keystore, phase1 *C.char) *C.Groth16ProofWithVK {
+	return proofResult(func() (string, string) {
+		return worker.GenerateProofFromPhase1BN254(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(keystore), C.GoString(phase1))
+	})
+}
+
+//export CompileGroth16Circuit
+func CompileGroth16Circuit(common, proof, verifier, output *C.char) *C.char {
+	return CompileGroth16CircuitBLS381(common, proof, verifier, output)
+}
+
+//export CompileGroth16CircuitBLS381
+func CompileGroth16CircuitBLS381(common, proof, verifier, output *C.char) *C.char {
+	return phase2Result(func() error {
+		return worker.CompileCircuitJSONBLS381(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(output))
+	})
+}
+
+//export CompileGroth16CircuitBN254
+func CompileGroth16CircuitBN254(common, proof, verifier, output *C.char) *C.char {
+	return phase2Result(func() error {
+		return worker.CompileCircuitJSONBN254(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(output))
+	})
+}
+
+//export GenerateGroth16ProofFromJson
+func GenerateGroth16ProofFromJson(common, proof, verifier, keystore *C.char) *C.Groth16ProofWithVK {
+	return GenerateGroth16Proof(common, proof, verifier, keystore)
+}
+
+//export GenerateGroth16ProofFromJsonBLS381
+func GenerateGroth16ProofFromJsonBLS381(common, proof, verifier, keystore *C.char) *C.Groth16ProofWithVK {
+	return GenerateGroth16ProofBLS381(common, proof, verifier, keystore)
+}
+
+//export GenerateGroth16ProofFromJsonBN254
+func GenerateGroth16ProofFromJsonBN254(common, proof, verifier, keystore *C.char) *C.Groth16ProofWithVK {
+	return GenerateGroth16ProofBN254(common, proof, verifier, keystore)
 }
 
 //export VerifyGroth16Proof
@@ -122,22 +164,53 @@ func VerifyGroth16Proof(proofString *C.char, vkString *C.char) *C.char {
 	return C.CString(worker.VerifyProof(C.GoString(proofString), C.GoString(vkString)))
 }
 
+//export VerifyGroth16ProofBN254
+func VerifyGroth16ProofBN254(proofString, vkString *C.char) *C.char {
+	return C.CString(worker.VerifyProofBN254(C.GoString(proofString), C.GoString(vkString)))
+}
+
+//export VerifyGroth16ProofBLS381
+func VerifyGroth16ProofBLS381(proofString, vkString *C.char) *C.char {
+	return C.CString(worker.VerifyProofBLS381(C.GoString(proofString), C.GoString(vkString)))
+}
+
+func initializeKeys(keyPath *C.char, load func(string) error) (result *C.char) {
+	defer func() {
+		if r := recover(); r != nil {
+			result = C.CString(fmt.Sprintf("error: %v", r))
+		}
+	}()
+	if err := load(C.GoString(keyPath)); err != nil {
+		return C.CString(fmt.Sprintf("error: %v", err))
+	}
+	return C.CString("")
+}
+
+//export InitializeBN254
+func InitializeBN254(keyPath *C.char) *C.char {
+	return initializeKeys(keyPath, worker.InitializeBN254)
+}
+
+//export InitializeBLS381
+func InitializeBLS381(keyPath *C.char) *C.char {
+	return initializeKeys(keyPath, worker.InitializeBLS381)
+}
+
 //export Initialize
 func Initialize(keyPath *C.char) {
-	worker.Initialize(C.GoString(keyPath))
+	// Preserve the legacy void ABI. Initialization errors are fatal to the caller.
+	if err := worker.Initialize(C.GoString(keyPath)); err != nil {
+		panic(err)
+	}
 }
 
 //export ExportSolidityVerifier
 func ExportSolidityVerifier(keystorePath *C.char) *C.char {
-	vk, err := worker.ReadVerifyingKey(ecc.BN254, C.GoString(keystorePath)+"/"+worker.VK_PATH)
+	sol, err := worker.ExportBLS381SolidityVerifier(C.GoString(keystorePath))
 	if err != nil {
 		return C.CString(fmt.Sprintf("error: %v", err))
 	}
-	var buf bytes.Buffer
-	if err := vk.(gnarkgroth16.VerifyingKey).ExportSolidity(&buf); err != nil {
-		return C.CString(fmt.Sprintf("error: %v", err))
-	}
-	return C.CString(buf.String())
+	return C.CString(sol)
 }
 
 func main() {
@@ -150,13 +223,6 @@ func main() {
 	proof_city, vk_city := worker.GenerateProof(string(common_circuit_data), string(proof_with_public_inputs), string(verifier_only_circuit_data), "/tmp/groth16-keystore/0/")
 	fmt.Println("proof city", proof_city)
 	fmt.Println("vk city", vk_city)
-}
-
-//export CompileGroth16Circuit
-func CompileGroth16Circuit(common, proof, verifier, output *C.char) (result *C.char) {
-	defer func() { if r := recover(); r != nil { result = C.CString(fmt.Sprintf("error: %v", r)) } }()
-	if err := worker.CompileCircuitJSON(C.GoString(common), C.GoString(proof), C.GoString(verifier), C.GoString(output)); err != nil { return C.CString(err.Error()) }
-	return C.CString("")
 }
 
 func phase2Result(action func() error) (result *C.char) {

@@ -25,13 +25,13 @@ type bufferedInput struct {
 }
 
 type Chip struct {
-	api               frontend.API `gnark:"-"`
-	poseidonChip      *poseidon.GoldilocksChip
-	poseidonBN254Chip *poseidon.BN254Chip
-	native            *bn254Transcript
-	spongeState       poseidon.GoldilocksState
-	inputBuffer       []bufferedInput
-	outputBuffer      []gl.Variable
+	api          frontend.API `gnark:"-"`
+	poseidonChip *poseidon.GoldilocksChip
+	outerHash    poseidon.OuterHash
+	native       *nativeTranscript
+	spongeState  poseidon.GoldilocksState
+	inputBuffer  []bufferedInput
+	outputBuffer []gl.Variable
 }
 
 func NewChip(api frontend.API) *Chip {
@@ -42,14 +42,14 @@ func NewChip(api frontend.API) *Chip {
 		spongeState[i] = gl.Zero()
 	}
 	poseidonChip := poseidon.NewGoldilocksChip(api)
-	poseidonBN254Chip := poseidon.NewBN254Chip(api)
+	outerHash := poseidon.NewOuterHash(api)
 	return &Chip{
-		api:               api,
-		poseidonChip:      poseidonChip,
-		poseidonBN254Chip: poseidonBN254Chip,
-		spongeState:       spongeState,
-		inputBuffer:       inputBuffer,
-		outputBuffer:      outputBuffer,
+		api:          api,
+		poseidonChip: poseidonChip,
+		outerHash:    outerHash,
+		spongeState:  spongeState,
+		inputBuffer:  inputBuffer,
+		outputBuffer: outputBuffer,
 	}
 }
 
@@ -58,8 +58,12 @@ func NewChipForTranscript(api frontend.API, version string) *Chip {
 	c := NewChip(api)
 	switch version {
 	case "":
-	case types.BN254PoseidonV1:
-		c.native = &bn254Transcript{state: poseidon.BN254State{0, 0, 0, 0}}
+	case types.BN254PoseidonV1, types.BLS381PoseidonV1:
+		_, bls := c.outerHash.(*poseidon.BLS12381Chip)
+		if bls != (version == types.BLS381PoseidonV1) {
+			panic("wrapper field and transcript mismatch")
+		}
+		c.native = &nativeTranscript{state: poseidon.NativeState{0, 0, 0, 0}}
 	default:
 		panic("unknown Plonky2 transcript version: " + version)
 	}
@@ -98,23 +102,23 @@ func (c *Chip) ObserveHash(hash poseidon.GoldilocksHashOut) {
 	c.ObserveElements(elements)
 }
 
-func (c *Chip) ObserveBN254Hash(hash poseidon.BN254HashOut) {
+func (c *Chip) ObserveNativeHash(hash poseidon.NativeHashOut) {
 	if c.native != nil {
 		c.native.outputs = nil
 		c.flushWords()
 		c.absorbDigest(hash)
 		return
 	}
-	elements := c.poseidonBN254Chip.ToVec(hash)
+	elements := c.outerHash.ToVec(hash)
 	// ToVec constrains each chunk to at most 56 bits, strictly below p.
 	for _, element := range elements {
 		c.observeElement(element, canonicalByConstruction)
 	}
 }
 
-func (c *Chip) ObserveCap(cap []poseidon.BN254HashOut) {
+func (c *Chip) ObserveCap(cap []poseidon.NativeHashOut) {
 	for i := 0; i < len(cap); i++ {
-		c.ObserveBN254Hash(cap[i])
+		c.ObserveNativeHash(cap[i])
 	}
 }
 
@@ -147,7 +151,7 @@ func (c *Chip) ObserveCheckedOpenings(openings fri.Openings) {
 
 func (c *Chip) GetChallenge() gl.Variable {
 	if c.native != nil {
-		return c.bn254Challenge()
+		return c.nativeChallenge()
 	}
 	if len(c.inputBuffer) != 0 || len(c.outputBuffer) == 0 {
 		c.duplexing()

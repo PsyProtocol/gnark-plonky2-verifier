@@ -10,9 +10,9 @@ package poseidon
 import (
 	"math/big"
 
+	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark/frontend"
-	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 )
 
 const BLS12381_FULL_ROUNDS int = 8
@@ -22,7 +22,6 @@ const BLS12381_SPONGE_RATE int = 3
 
 type BLS12381Chip struct {
 	api frontend.API `gnark:"-"`
-	gl  *gl.Chip     `gnark:"-"`
 }
 
 type BLS12381State = [BLS12381_SPONGE_WIDTH]frontend.Variable
@@ -33,7 +32,7 @@ func NewBLS12381Chip(api frontend.API) *BLS12381Chip {
 		panic("Gnark compiler not set to BLS12381 scalar field")
 	}
 
-	return &BLS12381Chip{api: api, gl: gl.New(api)}
+	return &BLS12381Chip{api: api}
 }
 
 func (c *BLS12381Chip) Poseidon(state BLS12381State) BLS12381State {
@@ -135,15 +134,15 @@ func (c *BLS12381Chip) fullRounds(state BLS12381State, isFirst bool) BLS12381Sta
 		} else {
 			state = c.ark(state, (BLS12381_FULL_ROUNDS/2+1)*BLS12381_SPONGE_WIDTH+BLS12381_PARTIAL_ROUNDS+i*BLS12381_SPONGE_WIDTH)
 		}
-		state = c.mix(state, mMatrix)
+		state = c.mix(state, blsParams.M)
 	}
 
 	state = c.exp5state(state)
 	if isFirst {
 		state = c.ark(state, (BLS12381_FULL_ROUNDS/2)*BLS12381_SPONGE_WIDTH)
-		state = c.mix(state, pMatrix)
+		state = c.mix(state, blsParams.P)
 	} else {
-		state = c.mix(state, mMatrix)
+		state = c.mix(state, blsParams.M)
 	}
 
 	return state
@@ -152,15 +151,15 @@ func (c *BLS12381Chip) fullRounds(state BLS12381State, isFirst bool) BLS12381Sta
 func (c *BLS12381Chip) partialRounds(state BLS12381State) BLS12381State {
 	for i := 0; i < BLS12381_PARTIAL_ROUNDS; i++ {
 		state[0] = c.exp5(state[0])
-		state[0] = c.api.Add(state[0], cConstants[(BLS12381_FULL_ROUNDS/2+1)*BLS12381_SPONGE_WIDTH+i])
+		state[0] = c.api.Add(state[0], blsParams.C[(BLS12381_FULL_ROUNDS/2+1)*BLS12381_SPONGE_WIDTH+i])
 
 		newState0 := frontend.Variable(0)
 		for j := 0; j < BLS12381_SPONGE_WIDTH; j++ {
-			newState0 = c.api.MulAcc(newState0, sConstants[(BLS12381_SPONGE_WIDTH*2-1)*i+j], state[j])
+			newState0 = c.api.MulAcc(newState0, blsParams.S[(BLS12381_SPONGE_WIDTH*2-1)*i+j], state[j])
 		}
 
 		for k := 1; k < BLS12381_SPONGE_WIDTH; k++ {
-			state[k] = c.api.MulAcc(state[k], state[0], sConstants[(BLS12381_SPONGE_WIDTH*2-1)*i+BLS12381_SPONGE_WIDTH+k-1])
+			state[k] = c.api.MulAcc(state[k], state[0], blsParams.S[(BLS12381_SPONGE_WIDTH*2-1)*i+BLS12381_SPONGE_WIDTH+k-1])
 		}
 		state[0] = newState0
 	}
@@ -172,7 +171,7 @@ func (c *BLS12381Chip) ark(state BLS12381State, it int) BLS12381State {
 	var result BLS12381State
 
 	for i := 0; i < len(state); i++ {
-		result[i] = c.api.Add(state[i], cConstants[it+i])
+		result[i] = c.api.Add(state[i], blsParams.C[it+i])
 	}
 
 	return result

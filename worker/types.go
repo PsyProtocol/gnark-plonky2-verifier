@@ -196,23 +196,37 @@ func FromCityVk(cityVk CityGroth16VerifierData) (*G16VerifyingKey, error) {
 	return g16VerifyingKey, nil
 }
 
-func (p *G16ProofWithPublicInputs) UnmarshalJSON(data []byte) error {
-	proof := p.Proof.(*bn254.Proof)
-	var ProofString struct {
-		PiA           [2]string    `json:"pi_a"`
-		PiB           [2][2]string `json:"pi_b"`
-		PiC           [2]string    `json:"pi_c"`
-		Commitments   string       `json:"Commitments"`
-		CommitmentPok string       `json:"CommitmentPok"`
-		PublicInputs  [2]string    `json:"public_inputs"`
-	}
+type proofJSON struct {
+	PiA           []string   `json:"pi_a"`
+	PiB           [][]string `json:"pi_b"`
+	PiC           []string   `json:"pi_c"`
+	Commitments   string     `json:"Commitments"`
+	CommitmentPok string     `json:"CommitmentPok"`
+	PublicInputs  []string   `json:"public_inputs"`
+}
 
-	err := json.Unmarshal(data, &ProofString)
-	if err != nil {
+func (p *proofJSON) validShape(coordinateBytes int) bool {
+	if len(p.PiB) != 2 || len(p.PublicInputs) != 2 || len(p.PublicInputs[0]) != 64 || len(p.PublicInputs[1]) != 64 {
+		return false
+	}
+	for _, pair := range [][]string{p.PiA, p.PiB[0], p.PiB[1], p.PiC} {
+		if len(pair) != 2 || len(pair[0]) != 2*coordinateBytes || len(pair[1]) != 2*coordinateBytes {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *G16ProofWithPublicInputs) UnmarshalJSON(data []byte) error {
+	var raw proofJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-
-	pia_bytes, err := hex.DecodeString(ProofString.PiA[0] + ProofString.PiA[1])
+	if !raw.validShape(32) || len(raw.Commitments)%128 != 0 {
+		return fmt.Errorf("invalid BN254 proof encoding")
+	}
+	proof := p.Proof.(*bn254.Proof)
+	pia_bytes, err := hex.DecodeString(raw.PiA[0] + raw.PiA[1])
 	if err != nil {
 		return err
 	}
@@ -221,7 +235,7 @@ func (p *G16ProofWithPublicInputs) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	pib_bytes, err := hex.DecodeString(ProofString.PiB[0][1] + ProofString.PiB[0][0] + ProofString.PiB[1][1] + ProofString.PiB[1][0])
+	pib_bytes, err := hex.DecodeString(raw.PiB[0][1] + raw.PiB[0][0] + raw.PiB[1][1] + raw.PiB[1][0])
 	if err != nil {
 		return err
 	}
@@ -230,7 +244,7 @@ func (p *G16ProofWithPublicInputs) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	pic_bytes, err := hex.DecodeString(ProofString.PiC[0] + ProofString.PiC[1])
+	pic_bytes, err := hex.DecodeString(raw.PiC[0] + raw.PiC[1])
 	if err != nil {
 		return err
 	}
@@ -239,7 +253,7 @@ func (p *G16ProofWithPublicInputs) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	com_bytes, err := hex.DecodeString(ProofString.Commitments)
+	com_bytes, err := hex.DecodeString(raw.Commitments)
 	if err != nil {
 		return err
 	}
@@ -252,7 +266,7 @@ func (p *G16ProofWithPublicInputs) UnmarshalJSON(data []byte) error {
 		}
 	}
 
-	compok_bytes, err := hex.DecodeString(ProofString.CommitmentPok)
+	compok_bytes, err := hex.DecodeString(raw.CommitmentPok)
 	if err != nil {
 		return err
 	}
@@ -262,7 +276,7 @@ func (p *G16ProofWithPublicInputs) UnmarshalJSON(data []byte) error {
 	}
 
 	// public inputs num 2, witness inputs num 0, vector length 2
-	publicinputs_bytes, err := hex.DecodeString("000000020000000000000002" + ProofString.PublicInputs[0] + ProofString.PublicInputs[1])
+	publicinputs_bytes, err := hex.DecodeString("000000020000000000000002" + raw.PublicInputs[0] + raw.PublicInputs[1])
 
 	if err != nil {
 		return err
@@ -392,6 +406,9 @@ func (gvk *G16VerifyingKey) UnmarshalJSON(data []byte) error {
 	nKeys := len(VerifyingKeyString.K)
 	vk.G1.K = make([]curve.G1Affine, nKeys)
 	for i := 0; i < nKeys; i++ {
+		if len(VerifyingKeyString.K[i]) != 2 {
+			return fmt.Errorf("invalid verifying key point")
+		}
 		k_bytes, err := hex.DecodeString(VerifyingKeyString.K[i][0] + VerifyingKeyString.K[i][1])
 		if err != nil {
 			return err
@@ -429,19 +446,27 @@ func (gvk *G16VerifyingKey) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	comkey_bytes, err := hex.DecodeString(VerifyingKeyString.CommitmentKey)
-	if err != nil {
-		return err
-	}
-	keys := bytes.NewReader(comkey_bytes)
-	vk.CommitmentKeys = make([]pedersen.VerifyingKey, len(VerifyingKeyString.PublicAndCommitmentCommitted))
-	for i := range vk.CommitmentKeys {
-		if _, err := vk.CommitmentKeys[i].ReadFrom(keys); err != nil {
+	expected := len(VerifyingKeyString.PublicAndCommitmentCommitted)
+	vk.CommitmentKeys = make([]pedersen.VerifyingKey, expected)
+	if expected == 0 {
+		var legacy pedersen.VerifyingKey
+		if err := validateUnusedCommitmentKey(VerifyingKeyString.CommitmentKey, curve.SizeOfG2AffineUncompressed, &legacy); err != nil {
 			return err
 		}
-	}
-	if keys.Len() != 0 {
-		return fmt.Errorf("unexpected commitment key data")
+	} else {
+		raw, err := hex.DecodeString(VerifyingKeyString.CommitmentKey)
+		if err != nil {
+			return err
+		}
+		keys := bytes.NewReader(raw)
+		for i := range vk.CommitmentKeys {
+			if _, err := vk.CommitmentKeys[i].ReadFrom(keys); err != nil {
+				return err
+			}
+		}
+		if keys.Len() != 0 {
+			return fmt.Errorf("unexpected commitment key data")
+		}
 	}
 
 	vk.PublicAndCommitmentCommitted = VerifyingKeyString.PublicAndCommitmentCommitted
@@ -451,5 +476,28 @@ func (gvk *G16VerifyingKey) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
+	return nil
+}
+
+// Legacy zero-commitment VKs can contain one unused raw Pedersen key.
+// Validate both G2 points on the selected curve without installing the key.
+func validateUnusedCommitmentKey(encoded string, g2Bytes int, key io.ReaderFrom) error {
+	if encoded == "" {
+		return nil
+	}
+	if len(encoded) != hex.EncodedLen(2*g2Bytes) {
+		return fmt.Errorf("unexpected commitment key length")
+	}
+	raw, err := hex.DecodeString(encoded)
+	if err != nil {
+		return err
+	}
+	r := bytes.NewReader(raw)
+	if _, err := key.ReadFrom(r); err != nil {
+		return fmt.Errorf("invalid legacy commitment key: %w", err)
+	}
+	if r.Len() != 0 {
+		return fmt.Errorf("unexpected commitment key data")
+	}
 	return nil
 }

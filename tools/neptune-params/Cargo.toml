@@ -1,0 +1,12 @@
+[package]
+name = "neptune-params"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+neptune = { version = "=13.0.0", default-features = false }
+blstrs = "0.7"
+generic-array = "0.14"
+num-bigint = "0.4"
+serde_json = "1"

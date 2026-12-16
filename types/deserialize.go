@@ -62,7 +62,7 @@ func (m *MerkleProofRaw) UnmarshalJSON(data []byte) error {
 
 	var siblings SiblingObject
 	if err := json.Unmarshal(data, &siblings); err != nil {
-		panic(err)
+		return err
 	}
 
 	m.Hash = make([]string, len(siblings.Siblings))

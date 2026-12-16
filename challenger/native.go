@@ -8,20 +8,20 @@ import (
 	"github.com/consensys/gnark/frontend"
 )
 
-type bn254Transcript struct {
+type nativeTranscript struct {
 	words   []bufferedInput
-	state   poseidon.BN254State
+	state   poseidon.NativeState
 	tokens  []frontend.Variable
 	outputs []frontend.Variable
 }
 
 // The digest prefix lies above every tagged packet of up to three u64 words.
-func (c *Chip) absorbDigest(hash poseidon.BN254HashOut) {
+func (c *Chip) absorbDigest(hash poseidon.NativeHashOut) {
 	c.token(new(big.Int).Lsh(big.NewInt(1), 200))
 	c.token(hash)
 }
 
-func (c *Chip) bn254Challenge() gl.Variable {
+func (c *Chip) nativeChallenge() gl.Variable {
 	if len(c.native.outputs) == 0 {
 		c.flushWords()
 		c.permute(2 + len(c.native.tokens))
@@ -30,7 +30,7 @@ func (c *Chip) bn254Challenge() gl.Variable {
 	j := len(c.native.outputs) - 1
 	x := c.native.outputs[j]
 	c.native.outputs = c.native.outputs[:j]
-	// Enforce canonical BN254 bits. Folding limbs first bounds the integer sum
+	// Enforce canonical native field bits. Folding limbs first bounds the integer sum
 	// below 2^130, so quotient * p + remainder cannot wrap in the host field.
 	bits := c.api.ToBinary(x, c.api.Compiler().FieldBitLen())
 	var sum frontend.Variable = 0
@@ -82,6 +82,6 @@ func (c *Chip) permute(tag int) {
 	for i, v := range c.native.tokens {
 		c.native.state[i+1] = c.api.Add(c.native.state[i+1], v)
 	}
-	c.native.state = c.poseidonBN254Chip.Poseidon(c.native.state)
+	c.native.state = c.outerHash.Poseidon(c.native.state)
 	c.native.tokens = c.native.tokens[:0]
 }

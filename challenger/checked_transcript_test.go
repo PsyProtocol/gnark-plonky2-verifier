@@ -25,9 +25,9 @@ type checkedTranscriptCircuit struct {
 
 func (c *checkedTranscriptCircuit) Define(api frontend.API) error {
 	checked, legacy := NewChip(api), NewChip(api)
-	checked.ObserveBN254Hash(c.Hash)
+	checked.ObserveNativeHash(c.Hash)
 	// Exercise the previous reduction path for the same constrained chunks.
-	legacy.ObserveElements(legacy.poseidonBN254Chip.ToVec(c.Hash))
+	legacy.ObserveElements(legacy.outerHash.ToVec(c.Hash))
 	var openings fri.Openings
 	batch := fri.OpeningBatch{}
 	for _, v := range c.Openings {
@@ -139,8 +139,8 @@ type shortTranscriptCircuit struct{ Hash, A, B frontend.Variable }
 
 func (c *shortTranscriptCircuit) Define(api frontend.API) error {
 	checked, legacy := NewChip(api), NewChip(api)
-	checked.ObserveBN254Hash(c.Hash)
-	legacy.ObserveElements(legacy.poseidonBN254Chip.ToVec(c.Hash))
+	checked.ObserveNativeHash(c.Hash)
+	legacy.ObserveElements(legacy.outerHash.ToVec(c.Hash))
 	openings := fri.Openings{Batches: []fri.OpeningBatch{{Values: []gl.QuadraticExtensionVariable{
 		gl.NewQuadraticExtensionVariable(gl.NewVariable(c.A), gl.NewVariable(c.B)),
 	}}}}

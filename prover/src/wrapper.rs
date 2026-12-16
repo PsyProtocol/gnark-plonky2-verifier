@@ -17,7 +17,12 @@ use plonky2x::frontend::builder::CircuitBuilder;
 use plonky2x::frontend::vars::Variable;
 use plonky2x::prelude::DefaultParameters;
 
-use crate::parameters::Groth16WrapperParameters;
+use crate::parameters::{Bls381WrapperParameters, Bn254WrapperParameters, OuterParameters};
+
+pub type Bn254Wrapper = OuterWrapper<Bn254WrapperParameters>;
+pub type Bn254Output = OuterOutput<Bn254WrapperParameters>;
+pub type Bls381Wrapper = OuterWrapper<Bls381WrapperParameters>;
+pub type Bls381Output = OuterOutput<Bls381WrapperParameters>;
 use crate::{C, D, F};
 
 #[derive(Debug)]
@@ -42,14 +47,14 @@ impl<P: PlonkParameters<D, Field = F>> Layer<P> {
 
 /// A reusable recursive verifier whose outer public inputs are little-endian u32 words.
 #[derive(Debug)]
-pub struct PackedWrapper {
+pub struct OuterWrapper<P: OuterParameters> {
     inner_vk: VerifierOnlyCircuitData<C, D>,
     hash: Layer<DefaultParameters>,
     recursive: Layer<DefaultParameters>,
-    outer: Layer<Groth16WrapperParameters>,
+    outer: Layer<P>,
 }
 
-impl PackedWrapper {
+impl<P: OuterParameters> OuterWrapper<P> {
     pub fn build(data: CircuitData<F, C, D>) -> Result<Self> {
         Self::build_with_fri(data, 4, 21)
     }
@@ -85,7 +90,7 @@ impl PackedWrapper {
         config.num_routed_wires = 40;
         config.fri_config.rate_bits = rate_bits;
         config.fri_config.num_query_rounds = num_query_rounds;
-        let mut outer = CircuitBuilder::<Groth16WrapperParameters, D>::new();
+        let mut outer = CircuitBuilder::<P, D>::new();
         outer.api = PlonkBuilder::new(config);
         let outer = build_layer(outer, &recursive.circuit.data, true);
         Ok(Self {
@@ -96,7 +101,7 @@ impl PackedWrapper {
         })
     }
 
-    pub fn prove(&self, proof: &ProofWithPublicInputs<F, C, D>) -> Result<PackedOutput> {
+    pub fn prove(&self, proof: &ProofWithPublicInputs<F, C, D>) -> Result<OuterOutput<P>> {
         let witness = self.hash.witness(proof, &self.inner_vk)?;
         let (hash_proof, _) = self.hash.circuit.prove_with_partial_witness(witness);
         self.hash.circuit.data.verify(hash_proof.clone())?;
@@ -114,7 +119,7 @@ impl PackedWrapper {
         let outer = &self.outer.circuit.data;
         let proof = outer.prove(witness)?;
         outer.verify(proof.clone())?;
-        Ok(PackedOutput(WrappedOutput {
+        Ok(OuterOutput(WrappedOutput {
             proof,
             common_data: outer.common.clone(),
             verifier_data: outer.verifier_only.clone(),
@@ -123,12 +128,15 @@ impl PackedWrapper {
 }
 
 /// JSON consumed by the Groth16 worker, including its public input encoding.
-pub struct PackedOutput(WrappedOutput<Groth16WrapperParameters, D>);
+pub struct OuterOutput<P: OuterParameters>(WrappedOutput<P, D>);
 
-impl PackedOutput {
+impl<P: OuterParameters> OuterOutput<P>
+where
+    P::Config: serde::Serialize,
+{
     pub fn common_json(&self) -> Result<String> {
         let mut common = serde_json::to_value(&self.0.common_data)?;
-        common["transcript_version"] = "bn254_poseidon_v1".into();
+        common["transcript_version"] = P::TRANSCRIPT.into();
         common["public_input_encoding"] = "u32_le".into();
         Ok(serde_json::to_string(&common)?)
     }

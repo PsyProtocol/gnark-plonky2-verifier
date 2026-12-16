@@ -47,27 +47,34 @@ type PreparedCircuit struct {
 var prepCircuits = map[string]*PreparedCircuit{}
 var prepCircuitsMu sync.Mutex
 
-func Initialize(keystore_path string) {
+func Initialize(keystore_path string) error {
+	return InitializeBLS381(keystore_path)
+}
+
+func InitializeBN254(keystore_path string) error {
+	var err error
 	fmt.Println("Initializing...", time.Now().Format("2006-01-02 15:04:05"))
 	var pk groth16.ProvingKey
 	var vk groth16.VerifyingKey
 	var ccs constraint.ConstraintSystem
-	var err error
 	if !CheckKeysExist(keystore_path) {
-		panic(fmt.Sprintf("keystore files are missing under %s; initialize expects an existing setup on disk", keystore_path))
+		return fmt.Errorf("keystore files are missing under %s", keystore_path)
 	}
 
 	ccs, err = ReadCircuit(ecc.BN254, filepath.Join(keystore_path, CIRCUIT_PATH))
 	if err != nil {
-		panic(err)
+		return err
+	}
+	if ccs.Field().Cmp(ecc.BN254.ScalarField()) != 0 {
+		return fmt.Errorf("expected a BN254 circuit")
 	}
 	vk, err = ReadVerifyingKey(ecc.BN254, filepath.Join(keystore_path, VK_PATH))
 	if err != nil {
-		panic(err)
+		return err
 	}
 	pk, err = ReadProvingKey(ecc.BN254, filepath.Join(keystore_path, PK_PATH))
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	prepCircuitsMu.Lock()
@@ -78,6 +85,7 @@ func Initialize(keystore_path string) {
 		VKey: vk.(*groth16_bn254.VerifyingKey),
 	}
 	fmt.Println("Initializing End...", time.Now().Format("2006-01-02 15:04:05"))
+	return nil
 }
 
 type CRVerifierCircuit struct {
@@ -94,7 +102,7 @@ type CRVerifierCircuit struct {
 func (c *CRVerifierCircuit) Define(api frontend.API) error {
 	verifierChip := verifier.NewVerifierChip(api, c.CommonCircuitData)
 	if len(c.PublicInputs) != 2 {
-		panic("invalid public inputs, should contain 2 BN254 elements")
+		panic("invalid public inputs, should contain 2 scalar elements")
 	}
 	if err := validateInputShape(c.CommonCircuitData, len(c.OriginalPublicInputs)); err != nil {
 		return err
@@ -123,7 +131,7 @@ func (c *CRVerifierCircuit) Define(api frontend.API) error {
 	keccak.Write(allBytes)
 	hash := keccak.Sum() // 32 U8 bytes
 
-	// Accumulate hi (bytes 0..15) and lo (bytes 16..31) as BN254 field elements
+	// Accumulate hi (bytes 0..15) and lo (bytes 16..31) as scalar field elements
 	hi := frontend.Variable(0)
 	for i := 0; i < 16; i++ {
 		hi = api.Mul(hi, 256)
@@ -166,7 +174,7 @@ func legacyInputBytes(api frontend.API, inputs []gl.Variable) []uints.U8 {
 const packedUint32 = "u32_le"
 
 func validateInputShape(common types.CommonCircuitData, count int) error {
-	if common.TranscriptVersion != "" && common.TranscriptVersion != types.BN254PoseidonV1 {
+	if common.TranscriptVersion != "" && common.TranscriptVersion != types.BN254PoseidonV1 && common.TranscriptVersion != types.BLS381PoseidonV1 {
 		return fmt.Errorf("unknown Plonky2 transcript version %q", common.TranscriptVersion)
 	}
 	if count == 0 {
@@ -229,46 +237,65 @@ func initKeyStorePath(keystore_path string) {
 	}
 }
 
-func GenerateProof(common_circuit_data string, proof_with_public_inputs string, verifier_only_circuit_data string, keystore_path string) (string, string) {
-	return generateProof(common_circuit_data, proof_with_public_inputs, verifier_only_circuit_data, keystore_path, "")
-}
-
-// SetupJSON uses the supplied proof only to construct the circuit shape.
-func SetupJSON(common string, proof string, verifierData string, keystorePath string) error {
-	return setupJSON(common, proof, verifierData, keystorePath, "")
-}
-
-// SetupFromPhase1JSON uses the supplied proof only to construct the circuit shape.
-func SetupFromPhase1JSON(common string, proof string, verifierData string, keystorePath string, phase1Path string) error {
-	if phase1Path == "" {
-		return fmt.Errorf("Phase1 path is required")
-	}
-	return setupJSON(common, proof, verifierData, keystorePath, phase1Path)
-}
-
-func setupJSON(common string, proof string, verifierData string, keystorePath string, phase1Path string) error {
-	circuit, err := circuitFromJSON(common, proof, verifierData)
+func setupJSON(curve ecc.ID, common string, proof string, verifierData string, keystorePath string, phase1Path string) error {
+	circuit, _, err := circuitFromJSON(curve, common, proof, verifierData)
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(keystorePath, 0755); err != nil {
 		return err
 	}
+	if curve == ecc.BLS12_381 {
+		if CheckKeysExist(keystorePath) {
+			if phase1Path != "" {
+				return fmt.Errorf("Phase 1 requires a fresh keystore")
+			}
+			_, err := loadBLS(keystorePath)
+			return err
+		}
+		cc, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, circuit)
+		if err != nil {
+			return err
+		}
+		return setupBLS(cc.(*csbls12381.R1CS), keystorePath, phase1Path)
+	}
 	_, _, _, err = setup(circuit, keystorePath, phase1Path)
 	return err
 }
 
-func GenerateProofFromPhase1(common_circuit_data string, proof_with_public_inputs string, verifier_only_circuit_data string, keystore_path string, phase1Path string) (string, string) {
-	if phase1Path == "" {
-		panic("Phase1 path is required")
+func generateProof(curve ecc.ID, common_circuit_data string, proof_with_public_inputs string, verifier_only_circuit_data string, keystore_path string, phase1Path string) (string, string) {
+	commonCircuitData, err := types.ParseCommonCircuitData(common_circuit_data)
+	if err != nil {
+		return "error: common: " + err.Error(), ""
 	}
-	return generateProof(common_circuit_data, proof_with_public_inputs, verifier_only_circuit_data, keystore_path, phase1Path)
-}
-
-func generateProof(common_circuit_data string, proof_with_public_inputs string, verifier_only_circuit_data string, keystore_path string, phase1Path string) (string, string) {
+	if err := checkTranscript(curve, commonCircuitData.TranscriptVersion); err != nil {
+		return "error: " + err.Error(), ""
+	}
+	if curve == ecc.BLS12_381 {
+		if phase1Path != "" {
+			if err := setupJSON(curve, common_circuit_data, proof_with_public_inputs, verifier_only_circuit_data, keystore_path, phase1Path); err != nil {
+				return "error: " + err.Error(), ""
+			}
+		}
+		s, err := loadBLS(keystore_path)
+		if err != nil {
+			return "error: " + err.Error(), ""
+		}
+		p, d, err := ProveBLS381(s.cc, s.pk, s.vk, common_circuit_data, proof_with_public_inputs, verifier_only_circuit_data)
+		if err != nil {
+			return "error: " + err.Error(), ""
+		}
+		raw, err := blsProofJSON(p, d)
+		if err != nil {
+			return "error: " + err.Error(), ""
+		}
+		vk, err := json.Marshal(s.vk)
+		if err != nil {
+			return "error: " + err.Error(), ""
+		}
+		return string(raw), string(vk)
+	}
 	initKeyStorePath(keystore_path)
-
-	commonCircuitData := types.ReadCommonCircuitDataRaw(common_circuit_data)
 	verifierOnlyCircuitDataRaw := types.ReadVerifierOnlyCircuitDataRaw(verifier_only_circuit_data)
 	verifierOnlyCircuitData := variables.DeserializeVerifierOnlyCircuitData(verifierOnlyCircuitDataRaw)
 
@@ -441,10 +468,20 @@ func debugUnsatisfiedConstraint(ccs constraint.ConstraintSystem, wit witness.Wit
 	return nil
 }
 
-func VerifyProof(proofString string, vkString string) string {
+// VerifyProof checks the proof against a caller-trusted VK. The caller must
+// separately match public_inputs to its expected statement.
+func VerifyProof(proofString, vkString string) string {
+	return VerifyProofBLS381(proofString, vkString)
+}
+
+func VerifyProofBN254(proofString, vkString string) (result string) {
+	defer func() {
+		if recover() != nil {
+			result = "false"
+		}
+	}()
 	g16ProofWithPublicInputs := NewG16ProofWithPublicInputs()
 	if err := json.Unmarshal([]byte(proofString), g16ProofWithPublicInputs); err != nil {
-		fmt.Println(err)
 		return "false"
 	}
 
@@ -454,14 +491,11 @@ func VerifyProof(proofString string, vkString string) string {
 		return "false"
 	}
 
-	// The pinned gnark verifier never checks len(proof.Commitments): extra
-	// commitments join the pairing check (proof rebinding), too few panic.
-	// Reject any mismatch explicitly.
+	// Check commitment counts before pairing, including for legacy VK JSON.
 	bnProof := g16ProofWithPublicInputs.Proof.(*groth16_bn254.Proof)
 	bnVK := g16VerifyingKey.VK.(*groth16_bn254.VerifyingKey)
-	if len(bnProof.Commitments) != len(bnVK.PublicAndCommitmentCommitted) {
-		fmt.Printf("invalid number of proof commitments, got %d, expected %d\n",
-			len(bnProof.Commitments), len(bnVK.PublicAndCommitmentCommitted))
+	expected := len(bnVK.PublicAndCommitmentCommitted)
+	if len(bnProof.Commitments) != expected || len(bnVK.CommitmentKeys) != expected {
 		return "false"
 	}
 
@@ -504,6 +538,9 @@ func setup(circuit *CRVerifierCircuit, keystore_path string, phase1Path string) 
 		ccs, err := ReadCircuit(ecc.BN254, filepath.Join(keystore_path, CIRCUIT_PATH))
 		if err != nil {
 			return nil, nil, nil, err
+		}
+		if ccs.Field().Cmp(ecc.BN254.ScalarField()) != 0 {
+			return nil, nil, nil, fmt.Errorf("expected a BN254 circuit")
 		}
 		fmt.Printf("[setup] ReadCircuit took %s\n", time.Since(t))
 
@@ -588,33 +625,10 @@ func setup(circuit *CRVerifierCircuit, keystore_path string, phase1Path string) 
 	return c.CCS, c.PKey, c.VKey, nil
 }
 
-// circuitFromJSON constructs the same verifier circuit for setup and compilation.
-func circuitFromJSON(common, proof, verifierData string) (*CRVerifierCircuit, error) {
-	raw := types.ReadProofWithPublicInputsRaw(proof)
-	commonData := types.ReadCommonCircuitDataRaw(common)
-	if _, err := publicInputBytes(commonData, raw.PublicInputs); err != nil {
-		return nil, err
-	}
-	proofWithInputs := variables.DeserializeProofWithPublicInputs(raw)
-	circuit := CRVerifierCircuit{
-		PublicInputs:            make([]frontend.Variable, 2),
-		Proof:                   proofWithInputs.Proof,
-		OriginalPublicInputs:    proofWithInputs.PublicInputs,
-		VerifierOnlyCircuitData: variables.DeserializeVerifierOnlyCircuitData(types.ReadVerifierOnlyCircuitDataRaw(verifierData)),
-		CommonCircuitData:       commonData,
-	}
-	return &circuit, nil
-}
-
-// CompileCircuitJSON exports a frozen R1CS and its matching Plonky2 fixture.
+// compileCircuitJSON exports a frozen R1CS and its matching Plonky2 fixture.
 // The destination must be empty. Each output is created exclusively.
-func CompileCircuitJSON(common, proof, verifierData, output string) error {
-	circuit, err := circuitFromJSON(common, proof, verifierData)
-	if err != nil {
-		return err
-	}
-	raw := types.ReadProofWithPublicInputsRaw(proof)
-	inputBytes, err := publicInputBytes(circuit.CommonCircuitData, raw.PublicInputs)
+func compileCircuitJSON(curve ecc.ID, common, proof, verifierData, output string) error {
+	circuit, inputBytes, err := circuitFromJSON(curve, common, proof, verifierData)
 	if err != nil {
 		return err
 	}
@@ -623,14 +637,15 @@ func CompileCircuitJSON(common, proof, verifierData, output string) error {
 	digest := h.Sum(nil)
 	assignment := *circuit
 	assignment.PublicInputs = []frontend.Variable{new(big.Int).SetBytes(digest[:16]), new(big.Int).SetBytes(digest[16:])}
-	witness, err := frontend.NewWitness(&assignment, ecc.BN254.ScalarField())
+	witness, err := frontend.NewWitness(&assignment, curve.ScalarField())
 	if err != nil {
 		return err
 	}
-	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, circuit)
+	ccs, err := frontend.Compile(curve.ScalarField(), r1cs.NewBuilder, circuit)
 	if err != nil {
 		return err
 	}
+	fmt.Printf("[compile] curve=%s constraints=%d commitments=%d public=%d\n", curve, ccs.GetNbConstraints(), len(ccs.GetCommitments().CommitmentIndexes()), ccs.GetNbPublicVariables()-1)
 	if len(ccs.GetCommitments().CommitmentIndexes()) != 0 {
 		return fmt.Errorf("Phase 2 compilation does not support R1CS commitments")
 	}

@@ -1,6 +1,7 @@
 package challenger
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/cf/gnark-plonky2-verifier/fri"
@@ -11,32 +12,44 @@ import (
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 )
 
-type bn254Vector struct {
+type nativeTranscriptVector struct {
 	Word, Digest frontend.Variable
 }
 
-func (v *bn254Vector) Define(api frontend.API) error {
-	c := NewChipForTranscript(api, types.BN254PoseidonV1)
+func (v *nativeTranscriptVector) Define(api frontend.API) error {
+	version := types.BN254PoseidonV1
+	first := uint64(590614735438885421)
+	next := []uint64{4183441491652392366, 3368158291739547510, 8395597197267162609, 1661483074701724476}
+	if api.Compiler().Field().Cmp(ecc.BLS12_381.ScalarField()) == 0 {
+		version = types.BLS381PoseidonV1
+		first = 13024771769853557622
+		next = []uint64{4892412717721176109, 14172717941395660635, 14250448456164154256, 9744981909589256447, 4756276889070007505}
+	}
+	c := NewChipForTranscript(api, version)
 	for _, x := range []frontend.Variable{0, 1, v.Word, 0} {
 		c.observeElement(gl.NewVariable(x), checkCanonicalInput)
 	}
-	c.ObserveBN254Hash(v.Digest)
+	c.ObserveNativeHash(v.Digest)
 	// From the Rust Challenger with Goldilocks words [0, 1, p-1, 0] and digest 123.
-	api.AssertIsEqual(c.GetChallenge().Limb, uint64(590614735438885421))
+	api.AssertIsEqual(c.GetChallenge().Limb, first)
 	c.ObserveElement(gl.Zero())
-	for _, want := range []uint64{4183441491652392366, 3368158291739547510, 8395597197267162609, 1661483074701724476} {
+	for _, want := range next {
 		api.AssertIsEqual(c.GetChallenge().Limb, want)
 	}
 	return nil
 }
 
 func TestBN254TranscriptVector(t *testing.T) {
-	field := ecc.BN254.ScalarField()
-	cs, err := frontend.Compile(field, r1cs.NewBuilder, &bn254Vector{})
+	checkVector(t, ecc.BN254)
+}
+func TestBLSWrapperTranscript(t *testing.T) { checkVector(t, ecc.BLS12_381) }
+func checkVector(t *testing.T, curve ecc.ID) {
+	field := curve.ScalarField()
+	cs, err := frontend.Compile(field, r1cs.NewBuilder, &nativeTranscriptVector{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	witness, err := frontend.NewWitness(&bn254Vector{Word: gl.MODULUS.Uint64() - 1, Digest: 123}, field)
+	witness, err := frontend.NewWitness(&nativeTranscriptVector{Word: gl.MODULUS.Uint64() - 1, Digest: 123}, field)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,5 +99,23 @@ func TestBN254CheckedOpeningRange(t *testing.T) {
 				t.Fatalf("real=%#x imaginary=%#x: expected valid=%t, solver error=%v", tc.real, tc.imag, tc.valid, err)
 			}
 		})
+	}
+}
+
+type mismatchedTranscript struct {
+	Version string `gnark:"-"`
+}
+
+func (c *mismatchedTranscript) Define(api frontend.API) error {
+	NewChipForTranscript(api, c.Version)
+	return nil
+}
+
+func TestTranscriptFieldMismatch(t *testing.T) {
+	for curve, version := range map[ecc.ID]string{ecc.BN254: types.BLS381PoseidonV1, ecc.BLS12_381: types.BN254PoseidonV1} {
+		_, err := frontend.Compile(curve.ScalarField(), r1cs.NewBuilder, &mismatchedTranscript{Version: version})
+		if err == nil || !strings.Contains(err.Error(), "wrapper field and transcript mismatch") {
+			t.Fatalf("curve %v, transcript %s: %v", curve, version, err)
+		}
 	}
 }

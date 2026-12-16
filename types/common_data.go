@@ -2,12 +2,14 @@ package types
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 
 	"github.com/cf/gnark-plonky2-verifier/plonk/gates"
 )
 
+const BLS381PoseidonV1 = "bls12_381_poseidon_v1"
 const BN254PoseidonV1 = "bn254_poseidon_v1"
 
 type CommonCircuitDataRaw struct {
@@ -152,10 +154,22 @@ func parseReductionStrategy(rawStrategy struct {
 	}
 }
 
-func ReadCommonCircuitDataRaw(common_circuit_data_str string) CommonCircuitData {
-	var raw CommonCircuitDataRaw
-	if err := json.Unmarshal([]byte(common_circuit_data_str), &raw); err != nil {
+func ReadCommonCircuitDataRaw(data string) CommonCircuitData {
+	common, err := ParseCommonCircuitData(data)
+	if err != nil {
 		panic(err)
+	}
+	return common
+}
+
+// ParseCommonCircuitData decodes wrapper metadata without panicking on invalid input.
+func ParseCommonCircuitData(data string) (CommonCircuitData, error) {
+	var raw CommonCircuitDataRaw
+	if err := json.Unmarshal([]byte(data), &raw); err != nil {
+		return CommonCircuitData{}, err
+	}
+	if raw.FriParams.Hiding {
+		return CommonCircuitData{}, errors.New("FRI hiding is unsupported")
 	}
 
 	var commonCircuitData CommonCircuitData
@@ -207,10 +221,5 @@ func ReadCommonCircuitDataRaw(common_circuit_data_str string) CommonCircuitData 
 	commonCircuitData.KIs = raw.KIs
 	commonCircuitData.NumPartialProducts = raw.NumPartialProducts
 
-	// Don't support circuits that have hiding enabled
-	if raw.FriParams.Hiding {
-		panic("Circuit has hiding enabled, which is not supported")
-	}
-
-	return commonCircuitData
+	return commonCircuitData, nil
 }

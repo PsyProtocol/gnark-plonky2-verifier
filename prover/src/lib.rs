@@ -4,7 +4,7 @@ use plonky2::plonk::config::PoseidonGoldilocksConfig;
 use plonky2::plonk::proof::ProofWithPublicInputs;
 
 mod wrapper;
-pub use wrapper::{PackedOutput, PackedWrapper};
+pub use wrapper::{Bls381Output, Bls381Wrapper, Bn254Output, Bn254Wrapper};
 
 pub mod parameters;
 
@@ -21,44 +21,58 @@ pub type F = GoldilocksField;
 pub type C = PoseidonGoldilocksConfig;
 pub const D: usize = 2;
 
-pub fn wrap_plonky2_proof(
+pub use wrap_plonky2_proof_bls381 as wrap_plonky2_proof;
+
+/// Prove using an existing BLS12-381 keystore.
+pub fn wrap_plonky2_proof_bls381(
     circuit_data: CircuitData<F, C, D>,
     proof: &ProofWithPublicInputs<F, C, D>,
     save_wrapped_data_path: Option<&str>,
     id: &str,
 ) -> anyhow::Result<(String, String)> {
     circuit_data.verify(proof.clone())?;
-    let wrapped_proof = PackedWrapper::build(circuit_data)?.prove(proof)?;
-    if let Some(save_wrapped_data_path) = save_wrapped_data_path {
-        wrapped_proof.save(save_wrapped_data_path)?;
+    let wrapped = Bls381Wrapper::build(circuit_data)?.prove(proof)?;
+    if let Some(path) = save_wrapped_data_path {
+        wrapped.save(path)?;
     }
-    let (proof, vk) = gnark_plonky2_verifier_ffi::generate_groth16_proof(
-        &wrapped_proof.common_json()?,
-        &wrapped_proof.proof_json()?,
-        &wrapped_proof.verifier_json()?,
-        id,
-    );
-    if proof.starts_with("error:") {
-        anyhow::bail!("generate_groth16_proof failed: {}", proof);
-    }
-    if vk.starts_with("error:") {
-        anyhow::bail!("generate_groth16_proof failed: {}", vk);
-    }
-    Ok((proof, vk))
+    generate_groth16_proof_from_json_bls381(
+        &wrapped.common_json()?, &wrapped.proof_json()?, &wrapped.verifier_json()?, id,
+    )
 }
 
-pub fn verify_groth16_proof(
-    proof_with_public_inputs: &str,
-    vk: &str,
-) -> anyhow::Result<bool>{
-
-    let result = gnark_plonky2_verifier_ffi::verify_groth16_proof(&proof_with_public_inputs, &vk);
-    Ok(result == "true")
+pub fn wrap_plonky2_proof_bn254(
+    circuit_data: CircuitData<F, C, D>,
+    proof: &ProofWithPublicInputs<F, C, D>,
+    save_wrapped_data_path: Option<&str>,
+    id: &str,
+) -> anyhow::Result<(String, String)> {
+    circuit_data.verify(proof.clone())?;
+    let wrapped = Bn254Wrapper::build(circuit_data)?.prove(proof)?;
+    if let Some(path) = save_wrapped_data_path {
+        wrapped.save(path)?;
+    }
+    generate_groth16_proof_from_json_bn254(
+        &wrapped.common_json()?, &wrapped.proof_json()?, &wrapped.verifier_json()?, id,
+    )
 }
 
-pub fn initialize(key_path: &str) -> anyhow::Result<()>{
-    gnark_plonky2_verifier_ffi::initialize(key_path);
-    Ok(())
+pub use initialize_bls381 as initialize;
+pub use verify_groth16_proof_bls381 as verify_groth16_proof;
+
+pub fn verify_groth16_proof_bls381(proof: &str, vk: &str) -> anyhow::Result<bool> {
+    Ok(gnark_plonky2_verifier_ffi::verify_groth16_proof_bls381(proof, vk) == "true")
+}
+
+pub fn verify_groth16_proof_bn254(proof: &str, vk: &str) -> anyhow::Result<bool> {
+    Ok(gnark_plonky2_verifier_ffi::verify_groth16_proof_bn254(proof, vk) == "true")
+}
+
+pub fn initialize_bls381(key_path: &str) -> anyhow::Result<()> {
+    gnark_plonky2_verifier_ffi::initialize_bls381(key_path).map_err(anyhow::Error::msg)
+}
+
+pub fn initialize_bn254(key_path: &str) -> anyhow::Result<()> {
+    gnark_plonky2_verifier_ffi::initialize_bn254(key_path).map_err(anyhow::Error::msg)
 }
 
 pub fn export_solidity_verifier(keystore_path: &str) -> anyhow::Result<String> {
@@ -69,18 +83,25 @@ pub fn export_solidity_verifier(keystore_path: &str) -> anyhow::Result<String> {
     Ok(sol)
 }
 
-pub fn generate_groth16_proof_from_json(
-    common_circuit_data_json: &str,
-    proof_with_public_inputs_json: &str,
-    verifier_only_circuit_data_json: &str,
-    keystore_path: &str,
+pub use generate_groth16_proof_from_json_bls381 as generate_groth16_proof_from_json;
+
+pub fn generate_groth16_proof_from_json_bls381(
+    common: &str, proof: &str, verifier: &str, keystore: &str,
 ) -> anyhow::Result<(String, String)> {
-    let (proof, vk) = gnark_plonky2_verifier_ffi::generate_groth16_proof_from_json(
-        common_circuit_data_json,
-        proof_with_public_inputs_json,
-        verifier_only_circuit_data_json,
-        keystore_path,
-    );
+    proof_result(gnark_plonky2_verifier_ffi::generate_groth16_proof_bls381(
+        common, proof, verifier, keystore,
+    ))
+}
+
+pub fn generate_groth16_proof_from_json_bn254(
+    common: &str, proof: &str, verifier: &str, keystore: &str,
+) -> anyhow::Result<(String, String)> {
+    proof_result(gnark_plonky2_verifier_ffi::generate_groth16_proof_bn254(
+        common, proof, verifier, keystore,
+    ))
+}
+
+fn proof_result((proof, vk): (String, String)) -> anyhow::Result<(String, String)> {
     if proof.starts_with("error:") {
         anyhow::bail!("generate_groth16_proof_from_json failed: {}", proof);
     }
@@ -152,13 +173,13 @@ mod tests {
         // tracing::info!("original public inputs: {:?}", proof.public_inputs);
 
         tracing::info!("compiling wrapping circuits...");
-        let (g16_proof, g16_vk) = wrap_plonky2_proof(data, &proof, save_wrapped_data_path, id)?;
+        let (g16_proof, g16_vk) = wrap_plonky2_proof_bn254(data, &proof, save_wrapped_data_path, id)?;
         tracing::info!("done!");
 
         println!("proof {}", g16_proof);
         println!("vk {}", g16_vk);
 
-        assert!(verify_groth16_proof(&g16_proof, &g16_vk)?);
+        assert!(verify_groth16_proof_bn254(&g16_proof, &g16_vk)?);
 
         Ok(())
     }
@@ -169,7 +190,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let keystore = dir.to_str().unwrap();
         test_prover(None, keystore).unwrap();
-        initialize(keystore).unwrap();
+        initialize_bn254(keystore).unwrap();
         test_prover(None, keystore).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }

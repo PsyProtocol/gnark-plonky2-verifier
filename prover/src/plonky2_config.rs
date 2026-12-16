@@ -30,7 +30,7 @@ use crate::poseidon_bls12_381::GOLDILOCKS_ELEMENTS;
 use crate::poseidon_bls12_381::RATE;
 use crate::poseidon_bn254;
 
-/// Configuration using Poseidon BN128 over the Goldilocks field.
+/// Configuration using Poseidon BLS12-381 over the Goldilocks field.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize)]
 pub struct PoseidonBLS12381GoldilocksConfig;
 impl GenericConfig<2> for PoseidonBLS12381GoldilocksConfig {
@@ -108,7 +108,7 @@ impl<'de, F: RichField> Deserialize<'de> for PoseidonBLS12381HashOut<F> {
             type Value = String;
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a string with integer value within BN128 scalar field")
+                formatter.write_str("a string with integer value within BLS12-381 scalar field")
             }
 
             fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
@@ -143,6 +143,26 @@ impl<'de, F: RichField> Deserialize<'de> for PoseidonBLS12381HashOut<F> {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct PoseidonBLS12381Hash;
 impl<F: RichField> Hasher<F> for PoseidonBLS12381Hash {
+    const USE_SCALAR_TRANSCRIPT: bool = true;
+    fn scalar_transcript_round(state: &mut [[u8; 32]; 4], inputs: &[[u8; 32]], tag: u64) -> [F; 3] {
+        let mut a = state.map(|b| Fr::from_repr(FrRepr(b)).unwrap());
+        a[0] += Fr::from(0x46530000 + tag);
+        for (i, w) in inputs.iter().enumerate() {
+            a[1 + i] += Fr::from_repr(FrRepr(*w)).unwrap();
+        }
+        permution(&mut a);
+        *state = a.map(|x| x.to_repr().0);
+        core::array::from_fn(|i| {
+            F::from_canonical_u64(
+                (BigUint::from_bytes_le(&state[i + 1]) % F::order())
+                    .to_u64_digits()
+                    .first()
+                    .copied()
+                    .unwrap_or(0),
+            )
+        })
+    }
+
     const HASH_SIZE: usize = 32; // Hash output is 4 limbs of u64
     type Hash = PoseidonBLS12381HashOut<F>;
     type Permutation = PoseidonPermutation<F>;
@@ -417,6 +437,27 @@ impl<F: RichField> Hasher<F> for PoseidonBN254Hash {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn bls381_transcript_vector() {
+        use plonky2::field::types::PrimeField64;
+        use plonky2::iop::challenger::Challenger;
+        type F = GoldilocksField;
+        type H = PoseidonBLS12381Hash;
+        let mut c = Challenger::<F, H>::new();
+        c.observe_elements(&[F::ZERO, F::ONE, -F::ONE, F::ZERO]);
+        let mut digest = [0; 32];
+        digest[0] = 123;
+        c.observe_hash::<H>(<H as Hasher<F>>::Hash::from_bytes(&digest));
+        assert_eq!(c.get_challenge().to_canonical_u64(), 13024771769853557622);
+        c.observe_element(F::ZERO);
+        for expected in [
+            4892412717721176109, 14172717941395660635, 14250448456164154256,
+            9744981909589256447, 4756276889070007505,
+        ] {
+            assert_eq!(c.get_challenge().to_canonical_u64(), expected);
+        }
+    }
 
     #[test]
     fn test_byte_methods() {
