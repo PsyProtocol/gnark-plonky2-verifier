@@ -1,7 +1,7 @@
 package verifier
 
 import (
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 	"github.com/cf/gnark-plonky2-verifier/types"
 	"github.com/cf/gnark-plonky2-verifier/variables"

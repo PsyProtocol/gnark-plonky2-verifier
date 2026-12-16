@@ -8,7 +8,7 @@ package sha256gadget
 
 import (
 	"github.com/consensys/gnark-crypto/ecc"
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 const chunk = 64

@@ -11,7 +11,7 @@ import (
 	"github.com/cf/gnark-plonky2-verifier/types"
 	"github.com/cf/gnark-plonky2-verifier/variables"
 	"github.com/consensys/gnark-crypto/field/goldilocks"
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 type Chip struct {

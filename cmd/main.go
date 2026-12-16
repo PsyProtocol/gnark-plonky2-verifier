@@ -15,7 +15,7 @@ import (
 	"os"
 
 	"github.com/consensys/gnark-crypto/ecc"
-	gnarkgroth16 "github.com/zilong-dai/gnark/backend/groth16"
+	gnarkgroth16 "github.com/consensys/gnark/backend/groth16"
 
 	"github.com/cf/gnark-plonky2-verifier/worker"
 )

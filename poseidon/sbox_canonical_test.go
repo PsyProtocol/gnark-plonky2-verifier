@@ -6,8 +6,8 @@ import (
 
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 	"github.com/consensys/gnark-crypto/ecc"
-	"github.com/zilong-dai/gnark/frontend"
-	"github.com/zilong-dai/gnark/frontend/cs/r1cs"
+	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/frontend/cs/r1cs"
 )
 
 type canonicalSBoxCircuit struct{ In, Out frontend.Variable }

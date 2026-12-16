@@ -6,7 +6,7 @@ import (
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 	"github.com/cf/gnark-plonky2-verifier/poseidon"
 	"github.com/cf/gnark-plonky2-verifier/types"
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 func DeserializeMerkleCap(merkleCapRaw []string) FriMerkleCap {

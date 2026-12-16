@@ -8,7 +8,7 @@ import (
 	"github.com/cf/gnark-plonky2-verifier/poseidon"
 	"github.com/cf/gnark-plonky2-verifier/types"
 	"github.com/cf/gnark-plonky2-verifier/variables"
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 type VerifierChip struct {

@@ -5,7 +5,7 @@ import (
 
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 	"github.com/consensys/gnark-crypto/field/goldilocks"
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 // Between S-boxes every lane is affine in the initial state and the S-box

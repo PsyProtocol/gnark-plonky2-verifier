@@ -12,7 +12,7 @@ import (
 
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 	"github.com/consensys/gnark-crypto/ecc/bn254"
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 const BN254_FULL_ROUNDS int = 8

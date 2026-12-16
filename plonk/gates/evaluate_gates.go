@@ -4,7 +4,7 @@ import (
 	"math/bits"
 
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 type EvaluateGatesChip struct {

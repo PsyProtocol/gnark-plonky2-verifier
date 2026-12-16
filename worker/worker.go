@@ -20,17 +20,17 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/rs/zerolog"
-	"github.com/zilong-dai/gnark/backend/groth16"
-	groth16_bn254 "github.com/zilong-dai/gnark/backend/groth16/bn254"
-	"github.com/zilong-dai/gnark/backend/witness"
-	"github.com/zilong-dai/gnark/constraint"
-	csbls12381 "github.com/zilong-dai/gnark/constraint/bls12-381"
-	csbn254 "github.com/zilong-dai/gnark/constraint/bn254"
-	csolver "github.com/zilong-dai/gnark/constraint/solver"
-	"github.com/zilong-dai/gnark/frontend"
-	"github.com/zilong-dai/gnark/frontend/cs/r1cs"
-	"github.com/zilong-dai/gnark/std/hash/sha3"
-	"github.com/zilong-dai/gnark/std/math/uints"
+	"github.com/consensys/gnark/backend/groth16"
+	groth16_bn254 "github.com/consensys/gnark/backend/groth16/bn254"
+	"github.com/consensys/gnark/backend/witness"
+	"github.com/consensys/gnark/constraint"
+	csbls12381 "github.com/consensys/gnark/constraint/bls12-381"
+	csbn254 "github.com/consensys/gnark/constraint/bn254"
+	csolver "github.com/consensys/gnark/constraint/solver"
+	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/frontend/cs/r1cs"
+	"github.com/consensys/gnark/std/hash/sha3"
+	"github.com/consensys/gnark/std/math/uints"
 	gosha3 "golang.org/x/crypto/sha3"
 )
 
@@ -420,7 +420,7 @@ func debugUnsatisfiedConstraint(ccs constraint.ConstraintSystem, wit witness.Wit
 			cid = e.CID
 		}
 		if cid >= 0 {
-			if r1cs, ok := ccs.(constraint.R1CS); ok {
+			if r1cs, ok := ccs.(constraint.R1CS[constraint.U64]); ok {
 				it := r1cs.GetR1CIterator()
 				idx := 0
 				for {

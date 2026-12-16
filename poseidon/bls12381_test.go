@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
-	"github.com/zilong-dai/gnark/frontend"
-	"github.com/zilong-dai/gnark/test"
+	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/test"
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 )
 

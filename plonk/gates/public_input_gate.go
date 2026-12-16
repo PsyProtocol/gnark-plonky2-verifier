@@ -3,7 +3,7 @@ package gates
 import (
 	"regexp"
 
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 )
 

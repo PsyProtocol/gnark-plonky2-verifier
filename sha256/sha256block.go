@@ -7,7 +7,7 @@ There was no license (other than "ALL RIGHTS RESERVED") but wanted to give them 
 package sha256gadget
 
 import (
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 var _K = []xuint32{

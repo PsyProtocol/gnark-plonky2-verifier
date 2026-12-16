@@ -24,8 +24,9 @@ import (
 	curve "github.com/consensys/gnark-crypto/ecc/bn254"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
-	"github.com/zilong-dai/gnark/backend/groth16/bn254/mpcsetup"
-	csbn254 "github.com/zilong-dai/gnark/constraint/bn254"
+	cryptoMPC "github.com/consensys/gnark-crypto/ecc/bn254/mpcsetup"
+	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
+	csbn254 "github.com/consensys/gnark/constraint/bn254"
 )
 
 const (
@@ -103,34 +104,45 @@ func sha256File(path string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), size, nil
 }
 
-func ceremonyPublicKeyRecord(publicKey *mpcsetup.PublicKey) CeremonyPublicKeyRecord {
-	return CeremonyPublicKeyRecord{
-		Sg:  hex.EncodeToString(publicKey.SG.Marshal()),
-		Sxg: hex.EncodeToString(publicKey.SXG.Marshal()),
-		Xr:  hex.EncodeToString(publicKey.XR.Marshal()),
+// The v0.16 update proof uses the fixed G1 generator as SG.
+func ceremonyPublicKeyRecord(proof *cryptoMPC.UpdateProof) (CeremonyPublicKeyRecord, error) {
+	var buf bytes.Buffer
+	if _, err := proof.WriteTo(&buf); err != nil {
+		return CeremonyPublicKeyRecord{}, err
 	}
+	_, _, g, _ := curve.Generators()
+	var commitment curve.G1Affine
+	var pok curve.G2Affine
+	dec := curve.NewDecoder(&buf)
+	if err := dec.Decode(&commitment); err != nil {
+		return CeremonyPublicKeyRecord{}, err
+	}
+	if err := dec.Decode(&pok); err != nil {
+		return CeremonyPublicKeyRecord{}, err
+	}
+	if commitment.IsInfinity() || pok.IsInfinity() {
+		return CeremonyPublicKeyRecord{}, fmt.Errorf("contribution proof contains the neutral element")
+	}
+	return CeremonyPublicKeyRecord{Sg: hex.EncodeToString(g.Marshal()), Sxg: hex.EncodeToString(commitment.Marshal()), Xr: hex.EncodeToString(pok.Marshal())}, nil
 }
 
-// ceremonyMinimumDomainPower excludes the fork's InitPhase2 small-domain edge:
-// below this power the optimized Lagrange path derives invalid keys (verified
-// experimentally at power 2; powers 3 through 10 and the real circuits are
-// unaffected).
+// Keep the existing minimum domain for ceremony artifacts.
 const ceremonyMinimumDomainPower = 3
 
 // checkPhase1Domain enforces the same Phase 1 capacity contract as
 // SetupFromPhase1: the loaded ptau prefix must be exactly the R1CS domain.
-func checkPhase1Domain(r1cs *csbn254.R1CS, phase1 *mpcsetup.Phase1) error {
+func checkPhase1Domain(r1cs *csbn254.R1CS, phase1 *mpcsetup.SrsCommons) error {
 	power := ceremonyDomainPower(r1cs)
 	if power < ceremonyMinimumDomainPower {
 		return fmt.Errorf("R1CS domain power %d is below the supported minimum %d", power, ceremonyMinimumDomainPower)
 	}
-	n := len(phase1.Parameters.G1.AlphaTau)
+	n := len(phase1.G1.AlphaTau)
 	if n == 0 || n&(n-1) != 0 || n != 1<<power {
 		return fmt.Errorf("Phase1 capacity %d must equal the R1CS domain size", n)
 	}
-	if len(phase1.Parameters.G1.Tau) < 2*n-1 ||
-		len(phase1.Parameters.G1.BetaTau) < n ||
-		len(phase1.Parameters.G2.Tau) < n {
+	if len(phase1.G1.Tau) < 2*n-1 ||
+		len(phase1.G1.BetaTau) < n ||
+		len(phase1.G2.Tau) < n {
 		return fmt.Errorf("Phase1 parameter sections have inconsistent capacities")
 	}
 	if n < r1cs.GetNbConstraints() {
@@ -139,11 +151,7 @@ func checkPhase1Domain(r1cs *csbn254.R1CS, phase1 *mpcsetup.Phase1) error {
 	return nil
 }
 
-// loadPhase2State decodes one contribution-chain file, checks that its
-// embedded contribution hash covers the encoded content, and returns the file
-// digest for transcript records. WriteTo appends the 32-byte hash after the
-// hashed content, so the content hash can be recomputed without the fork's
-// unexported hash method.
+// v0.16 binds each response to the SHA-256 of the previous canonical state.
 func loadPhase2State(path string) (*mpcsetup.Phase2, string, error) {
 	if err := checkPhase2StateBounds(path); err != nil {
 		return nil, "", err
@@ -161,21 +169,16 @@ func loadPhase2State(path string) (*mpcsetup.Phase2, string, error) {
 	if closeErr != nil {
 		return nil, "", closeErr
 	}
-	if len(state.Hash) != 32 {
-		return nil, "", fmt.Errorf("%s: contribution hash is missing", path)
-	}
-	var encoded bytes.Buffer
-	if _, err := state.WriteTo(&encoded); err != nil {
+	h := sha256.New()
+	if _, err := state.WriteTo(h); err != nil {
 		return nil, "", err
-	}
-	body := encoded.Bytes()
-	digest := sha256.Sum256(body[:len(body)-32])
-	if !bytes.Equal(digest[:], state.Hash) {
-		return nil, "", fmt.Errorf("%s: embedded contribution hash does not cover the file content", path)
 	}
 	fileSha256, _, err := sha256File(path)
 	if err != nil {
 		return nil, "", err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != fileSha256 {
+		return nil, "", fmt.Errorf("noncanonical Phase 2 encoding: %s", path)
 	}
 	return &state, fileSha256, nil
 }
@@ -197,14 +200,20 @@ func readU32BEAt(path string, offset int64) (uint32, error) {
 // checkPhase2StateBounds pre-validates the slice length prefixes of a Phase2
 // state file: the fork's decoder allocates the declared slice length before
 // reading elements, so a crafted prefix must be rejected against the real file
-// size first. Layout: 160 bytes of fixed points (SG, SXG, XR, Delta G1), the
-// L slice, the Z slice, Delta G2 (64), and the 32-byte contribution hash.
+// size first. Only commitment-free states are supported.
 func checkPhase2StateBounds(path string) error {
 	stat, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	const fixedHeaderLen = 160
+	const fixedHeaderLen = 2 + 32 // commitment count, G1 delta
+	header, err := readU32BEAt(path, 0)
+	if err != nil {
+		return err
+	}
+	if header>>16 != 0 {
+		return fmt.Errorf("unsupported Phase 2 commitment count")
+	}
 	lLen, err := readU32BEAt(path, fixedHeaderLen)
 	if err != nil {
 		return err
@@ -214,7 +223,17 @@ func checkPhase2StateBounds(path string) error {
 	if err != nil {
 		return err
 	}
-	expectedSize := zLenOffset + 4 + 32*int64(zLen) + 64 + 32
+	// G2 delta, compressed delta proof, one-byte challenge length, challenge.
+	end := zLenOffset + 4 + 32*int64(zLen) + 64 + 32 + 64
+	tail, err := readU32BEAt(path, end-3)
+	if err != nil {
+		return err
+	}
+	size := int64(tail & 255)
+	if size != 0 && size != sha256.Size {
+		return fmt.Errorf("invalid Phase 2 challenge length")
+	}
+	expectedSize := end + 1 + size
 	if expectedSize != stat.Size() {
 		return fmt.Errorf("%s: declared slice lengths imply %d bytes but the file has %d", path, expectedSize, stat.Size())
 	}
@@ -348,7 +367,8 @@ func CeremonyInit(r1csPath, ptauPath, outDir string) error {
 			}
 		}
 	}()
-	initState, evaluations := mpcsetup.InitPhase2(r1cs, phase1)
+	var initState mpcsetup.Phase2
+	evaluations := initState.Initialize(r1cs, phase1)
 	close(done)
 	fmt.Printf("[ceremony] phase2 init complete in %s\n", time.Since(started))
 
@@ -377,7 +397,7 @@ func CeremonyInit(r1csPath, ptauPath, outDir string) error {
 		DomainPower:       power,
 		PtauSha256:        ptauSha256,
 		PtauFilePower:     transcriptPower,
-		InitialHash:       hex.EncodeToString(initState.Hash),
+		InitialHash:       challengeSha256,
 		ContributionCount: 0,
 		Contributions:     []CeremonyContributionRecord{},
 	}
@@ -409,11 +429,15 @@ func CeremonyContribute(challengePath, responsePath string) (*CeremonyReceipt, e
 	if err != nil {
 		return nil, err
 	}
-	prevHash := hex.EncodeToString(state.Hash)
+	prevHash := challengeSha256
 	started := time.Now()
 	state.Contribute()
 	fmt.Printf("[ceremony] contribution computed in %s\n", time.Since(started))
 
+	record, err := ceremonyPublicKeyRecord(&state.Delta)
+	if err != nil {
+		return nil, err
+	}
 	responseSha256, _, err := writeCeremonyFileExclusive(state, responsePath)
 	if err != nil {
 		return nil, err
@@ -424,8 +448,8 @@ func CeremonyContribute(challengePath, responsePath string) (*CeremonyReceipt, e
 		ResponsePath:         responsePath,
 		ResponseSha256:       responseSha256,
 		PrevContributionHash: prevHash,
-		ContributionHash:     hex.EncodeToString(state.Hash),
-		PublicKey:            ceremonyPublicKeyRecord(&state.PublicKey),
+		ContributionHash:     responseSha256,
+		PublicKey:            record,
 	}
 	receiptBytes, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
@@ -483,9 +507,10 @@ func ceremonyChainFiles(dir string) ([]string, error) {
 }
 
 type verifiedCeremonyChain struct {
-	initialState *mpcsetup.Phase2
-	finalState   *mpcsetup.Phase2
-	records      []CeremonyContributionRecord
+	initialHash, finalHash string
+	initialState           *mpcsetup.Phase2
+	finalState             *mpcsetup.Phase2
+	records                []CeremonyContributionRecord
 }
 
 // checkContributionShape rejects degenerate responses before any pairing
@@ -494,15 +519,15 @@ type verifiedCeremonyChain struct {
 // the previous state. Individual L/Z points may legitimately be the neutral
 // element, so they are not rejected here.
 func checkContributionShape(previous, current *mpcsetup.Phase2) error {
-	if current.PublicKey.SG.IsInfinity() || current.PublicKey.SXG.IsInfinity() || current.PublicKey.XR.IsInfinity() {
-		return fmt.Errorf("contribution public key contains the neutral element")
-	}
 	if current.Parameters.G1.Delta.IsInfinity() || current.Parameters.G2.Delta.IsInfinity() {
 		return fmt.Errorf("contribution delta is the neutral element")
 	}
-	if len(current.Parameters.G1.L) != len(previous.Parameters.G1.L) ||
+	if len(current.Parameters.G1.PKK) != len(previous.Parameters.G1.PKK) ||
 		len(current.Parameters.G1.Z) != len(previous.Parameters.G1.Z) {
 		return fmt.Errorf("contribution L/Z lengths do not match the previous state")
+	}
+	if len(current.Challenge) != sha256.Size {
+		return fmt.Errorf("missing contribution challenge")
 	}
 	return nil
 }
@@ -516,12 +541,15 @@ func verifyCeremonyChain(dir string) (*verifiedCeremonyChain, error) {
 	if err != nil {
 		return nil, err
 	}
-	initialState, _, err := loadPhase2State(files[0])
+	initialState, initialHash, err := loadPhase2State(files[0])
 	if err != nil {
 		return nil, err
 	}
+	if err := checkInitialPublicKey(initialState); err != nil {
+		return nil, err
+	}
 	previous := initialState
-	chain := &verifiedCeremonyChain{initialState: initialState}
+	chain := &verifiedCeremonyChain{initialState: initialState, initialHash: initialHash, finalHash: initialHash}
 	started := time.Now()
 	for i := 1; i < len(files); i++ {
 		current, fileSha256, err := loadPhase2State(files[i])
@@ -531,6 +559,10 @@ func verifyCeremonyChain(dir string) (*verifiedCeremonyChain, error) {
 		if err := checkContributionShape(previous, current); err != nil {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(files[i]), err)
 		}
+		record, err := ceremonyPublicKeyRecord(&current.Delta)
+		if err != nil {
+			return nil, err
+		}
 		var verifyErr error
 		func() {
 			defer func() {
@@ -538,7 +570,7 @@ func verifyCeremonyChain(dir string) (*verifiedCeremonyChain, error) {
 					verifyErr = fmt.Errorf("contribution %d contains invalid points: %v", i, recovered)
 				}
 			}()
-			verifyErr = mpcsetup.VerifyPhase2(previous, current)
+			verifyErr = previous.Verify(current)
 		}()
 		if verifyErr != nil {
 			return nil, fmt.Errorf("verify %s against %s: %w", filepath.Base(files[i]), filepath.Base(files[i-1]), verifyErr)
@@ -546,10 +578,11 @@ func verifyCeremonyChain(dir string) (*verifiedCeremonyChain, error) {
 		chain.records = append(chain.records, CeremonyContributionRecord{
 			File:                 filepath.Base(files[i]),
 			FileSha256:           fileSha256,
-			PrevContributionHash: hex.EncodeToString(previous.Hash),
-			ContributionHash:     hex.EncodeToString(current.Hash),
-			PublicKey:            ceremonyPublicKeyRecord(&current.PublicKey),
+			PrevContributionHash: chain.finalHash,
+			ContributionHash:     fileSha256,
+			PublicKey:            record,
 		})
+		chain.finalHash = fileSha256
 		previous = current
 	}
 	fmt.Printf("[ceremony] verified %d contributions in %s\n", len(files)-1, time.Since(started))
@@ -588,7 +621,7 @@ func CeremonyVerify(dir, ptauPath, r1csPath string, record bool) error {
 	if err != nil {
 		return err
 	}
-	if transcript.InitialHash != hex.EncodeToString(chain.initialState.Hash) {
+	if transcript.InitialHash != chain.initialHash {
 		return fmt.Errorf("transcript initial hash does not match %s", ceremonyChallengeName)
 	}
 	if ptauPath == "" && r1csPath == "" {
@@ -613,39 +646,22 @@ func CeremonyVerify(dir, ptauPath, r1csPath string, record bool) error {
 			return err
 		}
 	}
-	fmt.Printf("[ceremony] final contribution hash=%s\n", hex.EncodeToString(chain.finalState.Hash))
+	fmt.Printf("[ceremony] final contribution hash=%s\n", chain.finalHash)
 	return nil
 }
 
-// checkInitialPublicKey validates the initial state's δ public key. The
-// coordinator's InitPhase2 samples blinding randomness inside the public key,
-// so it is not byte-reproducible; the key itself must still be the neutral
-// δ=1 key bound to an empty challenge.
+// Before the first contribution the v0.16 delta proof is empty.
 func checkInitialPublicKey(state *mpcsetup.Phase2) error {
 	_, _, g1, g2 := curve.Generators()
-	if !state.Parameters.G1.Delta.Equal(&g1) || !state.Parameters.G2.Delta.Equal(&g2) {
-		return fmt.Errorf("initial state delta is not the neutral element")
-	}
-	if !state.PublicKey.SXG.Equal(&state.PublicKey.SG) {
-		return fmt.Errorf("initial state public key does not commit to delta=1")
-	}
-	var keyBytes bytes.Buffer
-	keyBytes.Write(state.PublicKey.SG.Marshal())
-	keyBytes.Write(state.PublicKey.SXG.Marshal())
-	expectedXR, err := curve.HashToG2(keyBytes.Bytes(), []byte{1})
-	if err != nil {
-		return err
-	}
-	if !state.PublicKey.XR.Equal(&expectedXR) {
-		return fmt.Errorf("initial state public key is not bound to an empty challenge")
+	if !state.Parameters.G1.Delta.Equal(&g1) || !state.Parameters.G2.Delta.Equal(&g2) || len(state.Challenge) != 0 || state.Delta != (cryptoMPC.UpdateProof{}) {
+		return fmt.Errorf("invalid initial Phase 2 delta or challenge")
 	}
 	return nil
 }
 
 // verifyCeremonyInputs recomputes the whole initial state and evaluations from
 // the pinned R1CS and ptau and compares them byte for byte with the
-// transcript directory, transplanting the coordinator's validated public key
-// into the recomputed state first.
+// transcript directory. The initial v0.16 state is deterministic.
 func verifyCeremonyInputs(dir string, transcript *CeremonyTranscript, ptauPath, r1csPath string, initial *mpcsetup.Phase2) error {
 	ptauSha256, _, err := sha256File(ptauPath)
 	if err != nil {
@@ -688,13 +704,13 @@ func verifyCeremonyInputs(dir string, transcript *CeremonyTranscript, ptauPath, 
 	}
 	fmt.Printf("[ceremony] phase1 prefix verified through domain power %d in %s\n", transcript.DomainPower, time.Since(algebraStarted))
 	started := time.Now()
-	initState, evaluations := mpcsetup.InitPhase2(r1cs, phase1)
+	var initState mpcsetup.Phase2
+	evaluations := initState.Initialize(r1cs, phase1)
 	fmt.Printf("[ceremony] init recomputed in %s\n", time.Since(started))
 	if err := checkInitialPublicKey(initial); err != nil {
 		return err
 	}
-	initState.PublicKey = initial.PublicKey
-	initState.Hash = initial.Hash
+
 	var encodedState bytes.Buffer
 	if _, err := initState.WriteTo(&encodedState); err != nil {
 		return err
@@ -739,7 +755,7 @@ func CeremonyExport(dir, ptauPath, r1csPath, keystoreOut string) error {
 	if err != nil {
 		return err
 	}
-	if transcript.InitialHash != hex.EncodeToString(chain.initialState.Hash) {
+	if transcript.InitialHash != chain.initialHash {
 		return fmt.Errorf("transcript initial hash does not match %s", ceremonyChallengeName)
 	}
 	if err := verifyCeremonyInputs(dir, transcript, ptauPath, r1csPath, chain.initialState); err != nil {
@@ -764,9 +780,8 @@ func CeremonyExport(dir, ptauPath, r1csPath, keystoreOut string) error {
 		return closeErr
 	}
 
-	// ExtractKeys reads only the alpha, beta, and betaG2 base points from the
-	// Phase 1 transcript, so a two-element prefix is sufficient here.
-	phase1, err := ReadPhase1(ptauPath, 1)
+	// Seal derives the FFT domain from the full prefix.
+	phase1, err := ReadPhase1(ptauPath, transcript.DomainPower)
 	if err != nil {
 		return err
 	}
@@ -779,16 +794,20 @@ func CeremonyExport(dir, ptauPath, r1csPath, keystoreOut string) error {
 		return fmt.Errorf("circuit file is not a BN254 R1CS")
 	}
 	extractStarted := time.Now()
-	provingKey, verifyingKey := mpcsetup.ExtractKeys(phase1, finalState, &evaluations, r1cs.GetNbConstraints())
+	if err := checkPhase1Domain(r1cs, phase1); err != nil {
+		return err
+	}
+	// Seal deterministically after the verified contributions. This CLI has no external beacon.
+	provingKey, verifyingKey := finalState.Seal(phase1, &evaluations, nil)
 	fmt.Printf("[ceremony] keys extracted in %s\n", time.Since(extractStarted))
 
 	if err := os.MkdirAll(keystoreOut, 0o755); err != nil {
 		return err
 	}
-	if _, _, err := writeCeremonyFile(&provingKey, filepath.Join(keystoreOut, PK_PATH)); err != nil {
+	if _, _, err := writeCeremonyFile(provingKey, filepath.Join(keystoreOut, PK_PATH)); err != nil {
 		return err
 	}
-	if _, _, err := writeCeremonyFile(&verifyingKey, filepath.Join(keystoreOut, VK_PATH)); err != nil {
+	if _, _, err := writeCeremonyFile(verifyingKey, filepath.Join(keystoreOut, VK_PATH)); err != nil {
 		return err
 	}
 	r1csOutPath := filepath.Join(keystoreOut, CIRCUIT_PATH)
@@ -814,7 +833,7 @@ func CeremonyExport(dir, ptauPath, r1csPath, keystoreOut string) error {
 		Files:                 map[string]string{},
 		CircuitSha256:         r1csSha256,
 		PtauSha256:            ptauSha256,
-		FinalContributionHash: hex.EncodeToString(finalState.Hash),
+		FinalContributionHash: chain.finalHash,
 	}
 	for _, name := range []string{PK_PATH, VK_PATH, CIRCUIT_PATH} {
 		digest, _, err := sha256File(filepath.Join(keystoreOut, name))
@@ -967,7 +986,7 @@ func CeremonyInspectPtau(ptauPath, expectedSha256 string, domainPower uint) erro
 		return err
 	}
 	fmt.Printf("[ceremony] prefix verified through domain power %d: %d tau_g1, %d alpha_tau_g1, %d beta_tau_g1, %d tau_g2 points\n",
-		inspectPower, len(phase1.Parameters.G1.Tau), len(phase1.Parameters.G1.AlphaTau), len(phase1.Parameters.G1.BetaTau), len(phase1.Parameters.G2.Tau))
+		inspectPower, len(phase1.G1.Tau), len(phase1.G1.AlphaTau), len(phase1.G1.BetaTau), len(phase1.G2.Tau))
 	return nil
 }
 
@@ -1006,14 +1025,14 @@ func runPointChecks(count int, check func(index int) error) error {
 	return firstErr
 }
 
-func checkPtauPoints(phase1 *mpcsetup.Phase1) error {
+func checkPtauPoints(phase1 *mpcsetup.SrsCommons) error {
 	groups := []struct {
 		name   string
 		points []curve.G1Affine
 	}{
-		{"tau_g1", phase1.Parameters.G1.Tau},
-		{"alpha_tau_g1", phase1.Parameters.G1.AlphaTau},
-		{"beta_tau_g1", phase1.Parameters.G1.BetaTau},
+		{"tau_g1", phase1.G1.Tau},
+		{"alpha_tau_g1", phase1.G1.AlphaTau},
+		{"beta_tau_g1", phase1.G1.BetaTau},
 	}
 	for _, group := range groups {
 		points := group.points
@@ -1033,7 +1052,7 @@ func checkPtauPoints(phase1 *mpcsetup.Phase1) error {
 			return err
 		}
 	}
-	tau2 := phase1.Parameters.G2.Tau
+	tau2 := phase1.G2.Tau
 	if err := runPointChecks(len(tau2), func(i int) error {
 		if tau2[i].IsInfinity() {
 			return fmt.Errorf("tau_g2 point %d is the neutral element", i)
@@ -1048,10 +1067,10 @@ func checkPtauPoints(phase1 *mpcsetup.Phase1) error {
 	}); err != nil {
 		return err
 	}
-	if phase1.Parameters.G2.Beta.IsInfinity() {
+	if phase1.G2.Beta.IsInfinity() {
 		return fmt.Errorf("beta_g2 is the neutral element")
 	}
-	if !phase1.Parameters.G2.Beta.IsOnCurve() || !phase1.Parameters.G2.Beta.IsInSubGroup() {
+	if !phase1.G2.Beta.IsOnCurve() || !phase1.G2.Beta.IsInSubGroup() {
 		return fmt.Errorf("beta_g2 is not a valid subgroup point")
 	}
 	return nil
@@ -1108,10 +1127,10 @@ func linearCombinationSuccessorsG2(points []curve.G2Affine) (curve.G2Affine, cur
 	return *leftResult, *rightResult, nil
 }
 
-func checkPtauPairings(phase1 *mpcsetup.Phase1) error {
+func checkPtauPairings(phase1 *mpcsetup.SrsCommons) error {
 	_, _, g1, g2 := curve.Generators()
-	tau1 := phase1.Parameters.G1.Tau
-	tau2 := phase1.Parameters.G2.Tau
+	tau1 := phase1.G1.Tau
+	tau2 := phase1.G2.Tau
 	if !tau1[0].Equal(&g1) {
 		return fmt.Errorf("tau_g1[0] is not the standard generator")
 	}
@@ -1128,14 +1147,14 @@ func checkPtauPairings(phase1 *mpcsetup.Phase1) error {
 	if !sameCurveRatio(&tauLeft, &tauRight, &tau2[1], &g2) {
 		return fmt.Errorf("tau powers in G1 are not a successor chain")
 	}
-	alphaLeft, alphaRight, err := linearCombinationSuccessors(phase1.Parameters.G1.AlphaTau)
+	alphaLeft, alphaRight, err := linearCombinationSuccessors(phase1.G1.AlphaTau)
 	if err != nil {
 		return err
 	}
 	if !sameCurveRatio(&alphaLeft, &alphaRight, &tau2[1], &g2) {
 		return fmt.Errorf("alpha tau powers are not a successor chain")
 	}
-	betaLeft, betaRight, err := linearCombinationSuccessors(phase1.Parameters.G1.BetaTau)
+	betaLeft, betaRight, err := linearCombinationSuccessors(phase1.G1.BetaTau)
 	if err != nil {
 		return err
 	}
@@ -1149,7 +1168,7 @@ func checkPtauPairings(phase1 *mpcsetup.Phase1) error {
 	if !sameCurveRatio(&tau1[1], &g1, &tau2Left, &tau2Right) {
 		return fmt.Errorf("tau powers in G2 are not a successor chain")
 	}
-	if !sameCurveRatio(&phase1.Parameters.G1.BetaTau[0], &g1, &g2, &phase1.Parameters.G2.Beta) {
+	if !sameCurveRatio(&phase1.G1.BetaTau[0], &g1, &g2, &phase1.G2.Beta) {
 		return fmt.Errorf("beta in G1 and G2 do not commit to the same beta")
 	}
 	return nil

@@ -5,9 +5,9 @@ import (
 	"math/bits"
 	"time"
 
-	"github.com/zilong-dai/gnark/backend/groth16/bn254/mpcsetup"
-	groth16_bn254 "github.com/zilong-dai/gnark/backend/groth16/bn254"
-	csbn254 "github.com/zilong-dai/gnark/constraint/bn254"
+	groth16_bn254 "github.com/consensys/gnark/backend/groth16/bn254"
+	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
+	csbn254 "github.com/consensys/gnark/constraint/bn254"
 )
 
 // SetupFromPtau reads a snarkjs Phase1 file and runs the local Phase2 setup.
@@ -15,11 +15,13 @@ func SetupFromPtau(r1cs *csbn254.R1CS, path string) (*groth16_bn254.ProvingKey, 
 	if r1cs == nil || r1cs.GetNbConstraints() < 2 {
 		return nil, nil, fmt.Errorf("BN254 R1CS with at least two constraints is required")
 	}
-	power := uint(bits.Len(uint(r1cs.GetNbConstraints()-1)))
+	power := uint(bits.Len(uint(r1cs.GetNbConstraints() - 1)))
 	fmt.Printf("[phase1] reading ptau: %s, domain power: %d\n", path, power)
 	started := time.Now()
 	phase1, err := ReadPhase1(path, power)
-	if err != nil { return nil, nil, err }
+	if err != nil {
+		return nil, nil, err
+	}
 	fmt.Printf("[phase1] read complete in %s\n", time.Since(started))
 	return SetupFromPhase1(r1cs, phase1)
 }
@@ -31,7 +33,7 @@ func SetupFromPtau(r1cs *csbn254.R1CS, path string) (*groth16_bn254.ProvingKey, 
 //
 // This runs the fork's local Phase2 contribution to produce usable keys. It is
 // an integration path, not a multi-party Phase2 ceremony.
-func SetupFromPhase1(r1cs *csbn254.R1CS, phase1 *mpcsetup.Phase1) (*groth16_bn254.ProvingKey, *groth16_bn254.VerifyingKey, error) {
+func SetupFromPhase1(r1cs *csbn254.R1CS, phase1 *mpcsetup.SrsCommons) (*groth16_bn254.ProvingKey, *groth16_bn254.VerifyingKey, error) {
 	if r1cs == nil {
 		return nil, nil, fmt.Errorf("BN254 R1CS is required")
 	}
@@ -41,22 +43,22 @@ func SetupFromPhase1(r1cs *csbn254.R1CS, phase1 *mpcsetup.Phase1) (*groth16_bn25
 	if len(r1cs.GetCommitments().CommitmentIndexes()) != 0 {
 		return nil, nil, fmt.Errorf("Phase1 setup does not support R1CS commitments")
 	}
-	n := len(phase1.Parameters.G1.AlphaTau)
+	n := len(phase1.G1.AlphaTau)
 	if n == 0 || n&(n-1) != 0 || n != 1<<bits.Len(uint(r1cs.GetNbConstraints()-1)) {
 		return nil, nil, fmt.Errorf("Phase1 capacity %d must equal the R1CS domain size", n)
 	}
-	if len(phase1.Parameters.G1.Tau) == 0 ||
-		len(phase1.Parameters.G1.AlphaTau) == 0 ||
-		len(phase1.Parameters.G1.BetaTau) == 0 ||
-		len(phase1.Parameters.G2.Tau) == 0 {
+	if len(phase1.G1.Tau) == 0 ||
+		len(phase1.G1.AlphaTau) == 0 ||
+		len(phase1.G1.BetaTau) == 0 ||
+		len(phase1.G2.Tau) == 0 {
 		return nil, nil, fmt.Errorf("Phase1 transcript has empty parameter sections")
 	}
-	if len(phase1.Parameters.G1.AlphaTau) < r1cs.GetNbConstraints() {
-		return nil, nil, fmt.Errorf("Phase1 capacity %d is smaller than R1CS constraint count %d", len(phase1.Parameters.G1.AlphaTau), r1cs.GetNbConstraints())
+	if len(phase1.G1.AlphaTau) < r1cs.GetNbConstraints() {
+		return nil, nil, fmt.Errorf("Phase1 capacity %d is smaller than R1CS constraint count %d", len(phase1.G1.AlphaTau), r1cs.GetNbConstraints())
 	}
-	if len(phase1.Parameters.G1.Tau) < 2*len(phase1.Parameters.G1.AlphaTau)-1 ||
-		len(phase1.Parameters.G1.BetaTau) < len(phase1.Parameters.G1.AlphaTau) ||
-		len(phase1.Parameters.G2.Tau) < len(phase1.Parameters.G1.AlphaTau) {
+	if len(phase1.G1.Tau) < 2*len(phase1.G1.AlphaTau)-1 ||
+		len(phase1.G1.BetaTau) < len(phase1.G1.AlphaTau) ||
+		len(phase1.G2.Tau) < len(phase1.G1.AlphaTau) {
 		return nil, nil, fmt.Errorf("Phase1 parameter sections have inconsistent capacities")
 	}
 
@@ -79,7 +81,7 @@ func SetupFromPhase1(r1cs *csbn254.R1CS, phase1 *mpcsetup.Phase1) (*groth16_bn25
 				}
 			}
 		}()
-		phase2, evaluations = mpcsetup.InitPhase2(r1cs, phase1)
+		evaluations = phase2.Initialize(r1cs, phase1)
 	}()
 	fmt.Printf("[phase2] initialization complete in %s\n", time.Since(initStarted))
 	started := time.Now()
@@ -88,7 +90,7 @@ func SetupFromPhase1(r1cs *csbn254.R1CS, phase1 *mpcsetup.Phase1) (*groth16_bn25
 	fmt.Printf("[phase2] contribution complete in %s\n", time.Since(started))
 	started = time.Now()
 	fmt.Println("[phase2] extracting keys")
-	pk, vk := mpcsetup.ExtractKeys(phase1, &phase2, &evaluations, r1cs.GetNbConstraints())
+	pk, vk := phase2.Seal(phase1, &evaluations, nil)
 	fmt.Printf("[phase2] key extraction complete in %s\n", time.Since(started))
-	return &pk, &vk, nil
+	return pk.(*groth16_bn254.ProvingKey), vk.(*groth16_bn254.VerifyingKey), nil
 }

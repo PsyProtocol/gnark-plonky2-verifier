@@ -3,7 +3,7 @@ package goldilocks
 import (
 	"math"
 
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 // The types, structs, and functions in this file were ported over from the gnark library

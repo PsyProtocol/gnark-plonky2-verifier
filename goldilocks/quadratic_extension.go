@@ -3,7 +3,7 @@ package goldilocks
 import (
 	"math/bits"
 
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 const W uint64 = 7

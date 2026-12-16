@@ -2,7 +2,7 @@ package worker
 
 import (
 	"bytes"
-	"crypto/sha256"
+
 	"encoding/binary"
 	"encoding/json"
 	"math/big"
@@ -15,10 +15,10 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	curve "github.com/consensys/gnark-crypto/ecc/bn254"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
-	gnarkgroth16 "github.com/zilong-dai/gnark/backend/groth16"
-	"github.com/zilong-dai/gnark/backend/groth16/bn254/mpcsetup"
-	"github.com/zilong-dai/gnark/frontend"
-	r1csbuilder "github.com/zilong-dai/gnark/frontend/cs/r1cs"
+	gnarkgroth16 "github.com/consensys/gnark/backend/groth16"
+	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
+	"github.com/consensys/gnark/frontend"
+	r1csbuilder "github.com/consensys/gnark/frontend/cs/r1cs"
 )
 
 type ceremonyToyCircuit struct {
@@ -48,12 +48,13 @@ func ceremonyToyAssignment() *ceremonyToyCircuit {
 // the encoding ReadPhase1 decodes.
 func writePtauFile(t *testing.T, path string, power int) {
 	t.Helper()
-	phase1 := mpcsetup.InitPhase1(power)
-	phase1.Contribute()
+	initial := mpcsetup.NewPhase1(1 << power)
+	initial.Contribute()
+	phase1 := initial.Seal([]byte("test"))
 	writePtauFileFromPhase1(t, path, power, &phase1)
 }
 
-func writePtauFileFromPhase1(t *testing.T, path string, power int, phase1 *mpcsetup.Phase1) {
+func writePtauFileFromPhase1(t *testing.T, path string, power int, phase1 *mpcsetup.SrsCommons) {
 	t.Helper()
 	f, err := os.Create(path)
 	if err != nil {
@@ -105,27 +106,27 @@ func writePtauFileFromPhase1(t *testing.T, path string, power int, phase1 *mpcse
 	writeU32(uint32(power))
 	writeU32(2)
 	writeU64(uint64((2*n - 1) * 64))
-	for i := range phase1.Parameters.G1.Tau {
-		writeG1(&phase1.Parameters.G1.Tau[i])
+	for i := range phase1.G1.Tau {
+		writeG1(&phase1.G1.Tau[i])
 	}
 	writeU32(3)
 	writeU64(uint64(n * 128))
-	for i := range phase1.Parameters.G2.Tau {
-		writeG2(&phase1.Parameters.G2.Tau[i])
+	for i := range phase1.G2.Tau {
+		writeG2(&phase1.G2.Tau[i])
 	}
 	writeU32(4)
 	writeU64(uint64(n * 64))
-	for i := range phase1.Parameters.G1.AlphaTau {
-		writeG1(&phase1.Parameters.G1.AlphaTau[i])
+	for i := range phase1.G1.AlphaTau {
+		writeG1(&phase1.G1.AlphaTau[i])
 	}
 	writeU32(5)
 	writeU64(uint64(n * 64))
-	for i := range phase1.Parameters.G1.BetaTau {
-		writeG1(&phase1.Parameters.G1.BetaTau[i])
+	for i := range phase1.G1.BetaTau {
+		writeG1(&phase1.G1.BetaTau[i])
 	}
 	writeU32(6)
 	writeU64(128)
-	writeG2(&phase1.Parameters.G2.Beta)
+	writeG2(&phase1.G2.Beta)
 }
 
 func copyCeremonyFile(t *testing.T, from, to string) {
@@ -392,7 +393,7 @@ func TestCeremonyExportBinding(t *testing.T) {
 	}
 
 	forgedLen := bytes.Clone(originalB)
-	binary.BigEndian.PutUint32(forgedLen[160:164], 0xFFFFFFFF)
+	binary.BigEndian.PutUint32(forgedLen[34:38], 0xFFFFFFFF)
 	forgedPath := filepath.Join(dir, "forged_response.bin")
 	if err := os.WriteFile(forgedPath, forgedLen, 0o644); err != nil {
 		t.Fatal(err)
@@ -404,24 +405,19 @@ func TestCeremonyExportBinding(t *testing.T) {
 
 func TestCheckInitialPublicKeyRejectsForeignDeltaKey(t *testing.T) {
 	_, _, g1, g2 := curve.Generators()
-	var g1Jac curve.G1Jac
-	g1Jac.FromAffine(&g1)
-	g1Jac.Double(&g1Jac)
-	var sxg curve.G1Affine
-	sxg.FromJacobian(&g1Jac)
 	state := &mpcsetup.Phase2{}
 	state.Parameters.G1.Delta = g1
 	state.Parameters.G2.Delta = g2
-	state.PublicKey.SG = g1
-	state.PublicKey.SXG = sxg
+	state.Contribute()
+	state.Parameters.G1.Delta = g1
+	state.Parameters.G2.Delta = g2
+	state.Challenge = nil
 	if err := checkInitialPublicKey(state); err == nil {
-		t.Fatal("initial public key with SXG != SG was accepted")
+		t.Fatal("nonempty initial update proof was accepted")
 	}
 }
 
-// writeMutatedResponse re-serializes a mutated chain state with a recomputed
-// embedded contribution hash, the exact forgery a malicious contributor can
-// produce locally.
+// writeMutatedResponse serializes a modified v0.16 state.
 func writeMutatedResponse(t *testing.T, sourcePath, targetPath string, mutate func(*mpcsetup.Phase2)) {
 	t.Helper()
 	state, _, err := loadPhase2State(sourcePath)
@@ -429,14 +425,12 @@ func writeMutatedResponse(t *testing.T, sourcePath, targetPath string, mutate fu
 		t.Fatal(err)
 	}
 	mutate(state)
-	state.Hash = make([]byte, 32)
 	var encoded bytes.Buffer
 	if _, err := state.WriteTo(&encoded); err != nil {
 		t.Fatal(err)
 	}
 	body := encoded.Bytes()
-	digest := sha256.Sum256(body[:len(body)-32])
-	copy(body[len(body)-32:], digest[:])
+
 	if err := os.WriteFile(targetPath, body, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -449,9 +443,6 @@ func TestCeremonyVerifyRejectsDegenerateContributions(t *testing.T) {
 	responsePath := filepath.Join(transcriptDir, "response_0001.bin")
 
 	writeMutatedResponse(t, challengePath, responsePath, func(state *mpcsetup.Phase2) {
-		state.PublicKey.SG = curve.G1Affine{}
-		state.PublicKey.SXG = curve.G1Affine{}
-		state.PublicKey.XR = curve.G2Affine{}
 		state.Parameters.G1.Delta = curve.G1Affine{}
 		state.Parameters.G2.Delta = curve.G2Affine{}
 	})
@@ -461,13 +452,10 @@ func TestCeremonyVerifyRejectsDegenerateContributions(t *testing.T) {
 	}
 
 	writeMutatedResponse(t, challengePath, responsePath, func(state *mpcsetup.Phase2) {
-		state.PublicKey.SG = curve.G1Affine{}
-		state.PublicKey.SXG = curve.G1Affine{}
-		state.PublicKey.XR = curve.G2Affine{}
 		state.Parameters.G1.Delta = curve.G1Affine{}
 		state.Parameters.G2.Delta = curve.G2Affine{}
-		for i := range state.Parameters.G1.L {
-			state.Parameters.G1.L[i] = curve.G1Affine{}
+		for i := range state.Parameters.G1.PKK {
+			state.Parameters.G1.PKK[i] = curve.G1Affine{}
 		}
 		for i := range state.Parameters.G1.Z {
 			state.Parameters.G1.Z[i] = curve.G1Affine{}
@@ -484,20 +472,18 @@ func TestCeremonyVerifyRejectsDegenerateContributions(t *testing.T) {
 	}
 	state.Contribute()
 	neutralizedLZ := *state
-	for i := range neutralizedLZ.Parameters.G1.L {
-		neutralizedLZ.Parameters.G1.L[i] = curve.G1Affine{}
+	for i := range neutralizedLZ.Parameters.G1.PKK {
+		neutralizedLZ.Parameters.G1.PKK[i] = curve.G1Affine{}
 	}
 	for i := range neutralizedLZ.Parameters.G1.Z {
 		neutralizedLZ.Parameters.G1.Z[i] = curve.G1Affine{}
 	}
-	neutralizedLZ.Hash = make([]byte, 32)
 	var encoded bytes.Buffer
 	if _, err := neutralizedLZ.WriteTo(&encoded); err != nil {
 		t.Fatal(err)
 	}
 	body := encoded.Bytes()
-	digest := sha256.Sum256(body[:len(body)-32])
-	copy(body[len(body)-32:], digest[:])
+
 	if err := os.WriteFile(responsePath, body, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -625,12 +611,12 @@ func TestCeremonyInspectPtauFullPrefix(t *testing.T) {
 func TestCeremonyInspectPtauRejectsNeutralParameters(t *testing.T) {
 	dir := t.TempDir()
 	const power = 4
-	seed := mpcsetup.InitPhase1(power)
-	neutral := mpcsetup.Phase1{}
-	neutral.Parameters.G1.Tau = make([]curve.G1Affine, len(seed.Parameters.G1.Tau))
-	neutral.Parameters.G1.AlphaTau = make([]curve.G1Affine, len(seed.Parameters.G1.AlphaTau))
-	neutral.Parameters.G1.BetaTau = make([]curve.G1Affine, len(seed.Parameters.G1.BetaTau))
-	neutral.Parameters.G2.Tau = make([]curve.G2Affine, len(seed.Parameters.G2.Tau))
+	seed := mpcsetup.NewPhase1(1 << power).Seal([]byte("test"))
+	neutral := mpcsetup.SrsCommons{}
+	neutral.G1.Tau = make([]curve.G1Affine, len(seed.G1.Tau))
+	neutral.G1.AlphaTau = make([]curve.G1Affine, len(seed.G1.AlphaTau))
+	neutral.G1.BetaTau = make([]curve.G1Affine, len(seed.G1.BetaTau))
+	neutral.G2.Tau = make([]curve.G2Affine, len(seed.G2.Tau))
 
 	allZeroPath := filepath.Join(dir, "all_zero.ptau")
 	writePtauFileFromPhase1(t, allZeroPath, power, &neutral)
@@ -660,54 +646,90 @@ func TestCeremonyInspectPtauRejectsNeutralParameters(t *testing.T) {
 
 // TestCompileCircuitJSON uses a real fixture supplied by the integration runner.
 func TestCompileCircuitJSON(t *testing.T) {
-    fixture := os.Getenv("PSY_COMPILE_FIXTURE")
-    if fixture == "" { t.Skip("set PSY_COMPILE_FIXTURE to a real Plonky2 fixture directory") }
-    read := func(name string) string {
-        raw, err := os.ReadFile(filepath.Join(fixture, name))
-        if err != nil { t.Fatal(err) }
-        return string(raw)
-    }
-    common := read("common_circuit_data.json")
-    proof := read("proof_with_public_inputs.json")
-    verifier := read("verifier_only_circuit_data.json")
-    output := filepath.Join(t.TempDir(), "compiled")
-    if err := CompileCircuitJSON(common, proof, verifier, output); err != nil { t.Fatal(err) }
-    for _, name := range []string{CIRCUIT_PATH, "common_circuit_data.json", "proof_with_public_inputs.json", "verifier_only_circuit_data.json", "sha256sums.json"} {
-        info, err := os.Stat(filepath.Join(output, name))
-        if err != nil || info.Size() == 0 { t.Fatalf("missing compile output %s: %v", name, err) }
-    }
-    for _, name := range []string{PK_PATH, VK_PATH} {
-        if _, err := os.Stat(filepath.Join(output, name)); !os.IsNotExist(err) { t.Fatalf("unexpected key %s: %v", name, err) }
-    }
-    original, _, err := sha256File(filepath.Join(output, CIRCUIT_PATH))
-    if err != nil { t.Fatal(err) }
-    if err := CompileCircuitJSON(common, proof, verifier, output); err == nil { t.Fatal("compilation overwrote existing output") }
-    after, _, err := sha256File(filepath.Join(output, CIRCUIT_PATH))
-    if err != nil || original != after { t.Fatal("existing R1CS changed") }
+	fixture := os.Getenv("PSY_COMPILE_FIXTURE")
+	if fixture == "" {
+		t.Skip("set PSY_COMPILE_FIXTURE to a real Plonky2 fixture directory")
+	}
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join(fixture, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	common := read("common_circuit_data.json")
+	proof := read("proof_with_public_inputs.json")
+	verifier := read("verifier_only_circuit_data.json")
+	output := filepath.Join(t.TempDir(), "compiled")
+	if err := CompileCircuitJSON(common, proof, verifier, output); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{CIRCUIT_PATH, "common_circuit_data.json", "proof_with_public_inputs.json", "verifier_only_circuit_data.json", "sha256sums.json"} {
+		info, err := os.Stat(filepath.Join(output, name))
+		if err != nil || info.Size() == 0 {
+			t.Fatalf("missing compile output %s: %v", name, err)
+		}
+	}
+	for _, name := range []string{PK_PATH, VK_PATH} {
+		if _, err := os.Stat(filepath.Join(output, name)); !os.IsNotExist(err) {
+			t.Fatalf("unexpected key %s: %v", name, err)
+		}
+	}
+	original, _, err := sha256File(filepath.Join(output, CIRCUIT_PATH))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CompileCircuitJSON(common, proof, verifier, output); err == nil {
+		t.Fatal("compilation overwrote existing output")
+	}
+	after, _, err := sha256File(filepath.Join(output, CIRCUIT_PATH))
+	if err != nil || original != after {
+		t.Fatal("existing R1CS changed")
+	}
 }
 
 func TestCeremonyRustFixture(t *testing.T) {
-    output := os.Getenv("PSY_PHASE2_FIXTURE_OUT")
-    if output == "" { t.Skip("set PSY_PHASE2_FIXTURE_OUT for Rust FFI integration") }
-    if err := os.MkdirAll(output, 0755); err != nil { t.Fatal(err) }
-    buildCeremonyToyTranscript(t, output)
+	output := os.Getenv("PSY_PHASE2_FIXTURE_OUT")
+	if output == "" {
+		t.Skip("set PSY_PHASE2_FIXTURE_OUT for Rust FFI integration")
+	}
+	if err := os.MkdirAll(output, 0755); err != nil {
+		t.Fatal(err)
+	}
+	buildCeremonyToyTranscript(t, output)
 }
 
 func TestCeremonyRustExportedKeys(t *testing.T) {
-    output := os.Getenv("PSY_PHASE2_FIXTURE_OUT")
-    if output == "" { t.Skip("set PSY_PHASE2_FIXTURE_OUT after Rust FFI integration") }
-    keys := filepath.Join(output, "rust-keys")
-    ccs, err := ReadCircuit(ecc.BN254, filepath.Join(keys, CIRCUIT_PATH))
-    if err != nil { t.Fatal(err) }
-    pk, err := ReadProvingKey(ecc.BN254, filepath.Join(keys, PK_PATH))
-    if err != nil { t.Fatal(err) }
-    vk, err := ReadVerifyingKey(ecc.BN254, filepath.Join(keys, VK_PATH))
-    if err != nil { t.Fatal(err) }
-    witness, err := frontend.NewWitness(ceremonyToyAssignment(), ecc.BN254.ScalarField())
-    if err != nil { t.Fatal(err) }
-    proof, err := gnarkgroth16.Prove(ccs, pk, witness)
-    if err != nil { t.Fatal(err) }
-    public, err := witness.Public()
-    if err != nil { t.Fatal(err) }
-    if err := gnarkgroth16.Verify(proof, vk, public); err != nil { t.Fatal(err) }
+	output := os.Getenv("PSY_PHASE2_FIXTURE_OUT")
+	if output == "" {
+		t.Skip("set PSY_PHASE2_FIXTURE_OUT after Rust FFI integration")
+	}
+	keys := filepath.Join(output, "rust-keys")
+	ccs, err := ReadCircuit(ecc.BN254, filepath.Join(keys, CIRCUIT_PATH))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := ReadProvingKey(ecc.BN254, filepath.Join(keys, PK_PATH))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vk, err := ReadVerifyingKey(ecc.BN254, filepath.Join(keys, VK_PATH))
+	if err != nil {
+		t.Fatal(err)
+	}
+	witness, err := frontend.NewWitness(ceremonyToyAssignment(), ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := gnarkgroth16.Prove(ccs, pk, witness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := witness.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gnarkgroth16.Verify(proof, vk, public); err != nil {
+		t.Fatal(err)
+	}
 }

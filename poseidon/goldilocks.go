@@ -2,7 +2,7 @@ package poseidon
 
 import (
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
-	"github.com/zilong-dai/gnark/frontend"
+	"github.com/consensys/gnark/frontend"
 )
 
 const HALF_N_FULL_ROUNDS = 4

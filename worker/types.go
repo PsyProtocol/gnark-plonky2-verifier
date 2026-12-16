@@ -5,14 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr/pedersen"
 	"io"
 
-	"github.com/GopherJ/doge-covenant/serialize"
 	"github.com/consensys/gnark-crypto/ecc"
 	curve "github.com/consensys/gnark-crypto/ecc/bn254"
-	"github.com/zilong-dai/gnark/backend/groth16"
-	bn254 "github.com/zilong-dai/gnark/backend/groth16/bn254"
-	"github.com/zilong-dai/gnark/backend/witness"
+	"github.com/consensys/gnark/backend/groth16"
+	bn254 "github.com/consensys/gnark/backend/groth16/bn254"
+	"github.com/consensys/gnark/backend/witness"
 )
 
 var CIRCUIT_PATH string = "circuit_groth16.bin"
@@ -95,7 +95,25 @@ func NewG16ProofWithPublicInputs() *G16ProofWithPublicInputs {
 
 }
 
-func FromCityProof(cityProof serialize.CityGroth16ProofData) (*G16ProofWithPublicInputs, error) {
+// Structural aliases keep City callers compatible without importing the legacy gnark fork.
+type CityGroth16ProofData = struct {
+	PiA          string `json:"pi_a"`
+	PiBA0        string `json:"pi_b_a0"`
+	PiBA1        string `json:"pi_b_a1"`
+	PiC          string `json:"pi_c"`
+	PublicInput0 string `json:"public_input_0"`
+	PublicInput1 string `json:"public_input_1"`
+}
+
+type CityGroth16VerifierData = struct {
+	AlphaG1 string   `json:"alpha_g1"`
+	BetaG2  string   `json:"beta_g2"`
+	GammaG2 string   `json:"gamma_g2"`
+	DeltaG2 string   `json:"delta_g2"`
+	G1K     []string `json:"k"`
+}
+
+func FromCityProof(cityProof CityGroth16ProofData) (*G16ProofWithPublicInputs, error) {
 	g16ProofWithPublicInputs := NewG16ProofWithPublicInputs()
 	proof := g16ProofWithPublicInputs.Proof.(*bn254.Proof)
 	ar, err := DeSerializeG1MCL(cityProof.PiA)
@@ -132,7 +150,7 @@ func FromCityProof(cityProof serialize.CityGroth16ProofData) (*G16ProofWithPubli
 
 }
 
-func FromCityVk(cityVk serialize.CityGroth16VerifierData) (*G16VerifyingKey, error) {
+func FromCityVk(cityVk CityGroth16VerifierData) (*G16VerifyingKey, error) {
 	g16VerifyingKey := NewG16VerifyingKey()
 	vk := g16VerifyingKey.VK.(*bn254.VerifyingKey)
 	alphag1, err := DeSerializeG1MCL(cityVk.AlphaG1)
@@ -170,14 +188,6 @@ func FromCityVk(cityVk serialize.CityGroth16VerifierData) (*G16VerifyingKey, err
 	}
 	vk.PublicAndCommitmentCommitted = make([][]int, 0)
 
-	// comkey_bytes, err := hex.DecodeString("120aeea7669f3e488b05b65d76862ee78d0737f3a6bdeb3f0c24b77747e8675565a89c2e6bf013cd4390b5b274ba634c0f5b115f62064164037c30948baace9ed5437b2772e1f78541601ab59c3318b15f50010f564df7a03d238267b3c08df2081a8c4f74a2ad1a63369edf890ce207b5a5c86cee6838c8178958b744c34743e60ead4adb2ba3c11490392bdb7ee0840fba81035d99404a7a2aa21910742163f15ef7e654f55b64b2b0750781319ce040801ffe2cf1c0bcda6a31723a0f46a11096c4dfaea70d4f9edc44873f97f574cb39c38599199796e0a45eb68c0d365171cccdb9e3a0e528e509abece517d034068f671d85c2ca287865ef9f74e442258624122dd2f92c83872661c7983df0ee2ab1185eef9bd933aac7ea3a620753cf0aadee61fa7afc6ceabff71d9659adfe1a1259c10e8e45e634b1fdeb49229cfd87f4d3d7b34f86258902d3ab96fc2826150d1e833f09c5d7e681384b26b3448becc7db8b935a121523a584f61fcb43d51c267488bf534607fbbcaf50c3cee175")
-	comkey_bytes, err := hex.DecodeString("131dfc75ee3d8a58cc0a50f30e7cd51b195cb5dffd2d2bc481825c542e3973b6cde81ed5ca4fb26b28876676c240903612d39d793a9bf95ccc517df9f1bd38cbdc5a22ef202a9d2a335cc16d644ec7e12072ea89511a67809e71740ed648612817d563d8aac0453222c8e78f4217d2656048a1d9733b17daa0cef428026b210d5c90457575581c97be731b8b2a80dae4051bf75f355450d53eb536a6e6d5f7cd5b816a6e7bb597e03e109a2c7646922f95d5c382dba68db9b5dd50aa2350406d0919ab988fb65631cbefb564998306b77fdacd68c87dd9bdba348caa12601af2a97fa58ebe2bd64494c762fbd7b8a5ac0daef5018e2f78f4d11516a7ad9db1e63288db4ef9160e11adce5f5229689701b9854aa6bf35bb53e715d6753bd8d14d06307ff6ca3c41f1c0a3a65929f2da36dc56c1f0ec322fe2838180878465fb42df4ac888070bf7f943603dcfcb8edfc200c2b9a84c4d14ce22c869173564ce05b5129f4d2fa89773f4446eaed5b598ef5155cadbb24900e39bca32be93804db0")
-	if err != nil {
-		return nil, fmt.Errorf("failed to deserialize commitment key: %w", err)
-	}
-	if _, err := vk.CommitmentKey.ReadFrom(bytes.NewReader(comkey_bytes)); err != nil {
-		return nil, fmt.Errorf("failed to read commitment key: %w", err)
-	}
 	err = vk.Precompute()
 	if err != nil {
 		return nil, fmt.Errorf("failed to precompute: %w", err)
@@ -324,7 +334,11 @@ func (gvk G16VerifyingKey) MarshalJSON() ([]byte, error) {
 
 	var comkey_writer bytes.Buffer
 
-	vk.CommitmentKey.WriteRawTo(&comkey_writer)
+	for i := range vk.CommitmentKeys {
+		if _, err := vk.CommitmentKeys[i].WriteRawTo(&comkey_writer); err != nil {
+			return nil, err
+		}
+	}
 
 	alpha_g1_arr := Chunk(hex.EncodeToString((&vk.G1.Alpha).Marshal()), 2)
 	beta_g2_arr := Chunk(hex.EncodeToString((&vk.G2.Beta).Marshal()), 4)
@@ -375,9 +389,9 @@ func (gvk *G16VerifyingKey) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	len := len(VerifyingKeyString.K)
-	vk.G1.K = make([]curve.G1Affine, len)
-	for i := 0; i < len; i++ {
+	nKeys := len(VerifyingKeyString.K)
+	vk.G1.K = make([]curve.G1Affine, nKeys)
+	for i := 0; i < nKeys; i++ {
 		k_bytes, err := hex.DecodeString(VerifyingKeyString.K[i][0] + VerifyingKeyString.K[i][1])
 		if err != nil {
 			return err
@@ -419,9 +433,15 @@ func (gvk *G16VerifyingKey) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = vk.CommitmentKey.ReadFrom(bytes.NewReader(comkey_bytes))
-	if err != nil {
-		return err
+	keys := bytes.NewReader(comkey_bytes)
+	vk.CommitmentKeys = make([]pedersen.VerifyingKey, len(VerifyingKeyString.PublicAndCommitmentCommitted))
+	for i := range vk.CommitmentKeys {
+		if _, err := vk.CommitmentKeys[i].ReadFrom(keys); err != nil {
+			return err
+		}
+	}
+	if keys.Len() != 0 {
+		return fmt.Errorf("unexpected commitment key data")
 	}
 
 	vk.PublicAndCommitmentCommitted = VerifyingKeyString.PublicAndCommitmentCommitted

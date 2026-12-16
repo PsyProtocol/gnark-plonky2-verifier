@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math/big"
 
-	"github.com/zilong-dai/gnark/constraint/solver"
+	"github.com/consensys/gnark/constraint/solver"
 )
 
 func init() { solver.RegisterHint(addDivExtensionHint) }

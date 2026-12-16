@@ -10,12 +10,12 @@ import (
 
 	curve "github.com/consensys/gnark-crypto/ecc/bn254"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
-	"github.com/zilong-dai/gnark/backend/groth16/bn254/mpcsetup"
+	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
 )
 
 // ReadPhase1 reads the required power-of-two prefix of a snarkjs BN254 ptau.
 // It checks the file layout, but does not validate individual points or the ceremony transcript.
-func ReadPhase1(path string, power uint) (*mpcsetup.Phase1, error) {
+func ReadPhase1(path string, power uint) (*mpcsetup.SrsCommons, error) {
 	f, err := os.Open(path)
 	if err != nil { return nil, err }
 	defer f.Close()
@@ -44,11 +44,11 @@ func ReadPhase1(path string, power uint) (*mpcsetup.Phase1, error) {
 	for i := 0; i < 16; i++ { modulus[i], modulus[31-i] = modulus[31-i], modulus[i] }
 	if width != 32 || new(big.Int).SetBytes(modulus[:]).Cmp(fp.Modulus()) != 0 || filePower > 28 || ceremonyPower < filePower || power > uint(filePower) || power == 0 { return nil, fmt.Errorf("unsupported curve or power") }
 	n := 1 << power
-	var result mpcsetup.Phase1
-	result.Parameters.G1.Tau = make([]curve.G1Affine, 2*n-1)
-	result.Parameters.G2.Tau = make([]curve.G2Affine, n)
-	result.Parameters.G1.AlphaTau = make([]curve.G1Affine, n)
-	result.Parameters.G1.BetaTau = make([]curve.G1Affine, n)
+	var result mpcsetup.SrsCommons
+	result.G1.Tau = make([]curve.G1Affine, 2*n-1)
+	result.G2.Tau = make([]curve.G2Affine, n)
+	result.G1.AlphaTau = make([]curve.G1Affine, n)
+	result.G1.BetaTau = make([]curve.G1Affine, n)
 	readField := func(r io.Reader, x *fp.Element) error {
 		var b [32]byte; if _, e := io.ReadFull(r, b[:]); e != nil { return e }
 		for i := range x { x[i] = binary.LittleEndian.Uint64(b[i*8:]) }
@@ -65,7 +65,7 @@ func ReadPhase1(path string, power uint) (*mpcsetup.Phase1, error) {
 		started := time.Now()
 		fmt.Printf("[phase1] reading section %d: power=%d\n", id, power)
 		var e error
-		switch id { case 2: for i := range result.Parameters.G1.Tau { if e = readG1(f, &result.Parameters.G1.Tau[i]); e != nil { break } }; case 3: for i := range result.Parameters.G2.Tau { if e = readG2(f, &result.Parameters.G2.Tau[i]); e != nil { break } }; case 4: for i := range result.Parameters.G1.AlphaTau { if e = readG1(f, &result.Parameters.G1.AlphaTau[i]); e != nil { break } }; case 5: for i := range result.Parameters.G1.BetaTau { if e = readG1(f, &result.Parameters.G1.BetaTau[i]); e != nil { break } }; case 6: e = readG2(f, &result.Parameters.G2.Beta) }
+		switch id { case 2: for i := range result.G1.Tau { if e = readG1(f, &result.G1.Tau[i]); e != nil { break } }; case 3: for i := range result.G2.Tau { if e = readG2(f, &result.G2.Tau[i]); e != nil { break } }; case 4: for i := range result.G1.AlphaTau { if e = readG1(f, &result.G1.AlphaTau[i]); e != nil { break } }; case 5: for i := range result.G1.BetaTau { if e = readG1(f, &result.G1.BetaTau[i]); e != nil { break } }; case 6: e = readG2(f, &result.G2.Beta) }
 		if e != nil { return nil, fmt.Errorf("section %d: %w", id, e) }
 		fmt.Printf("[phase1] section %d complete in %s\n", id, time.Since(started))
 	}
