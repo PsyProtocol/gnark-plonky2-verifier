@@ -6,6 +6,8 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -51,7 +53,8 @@ func TestCardanoBLS381Ptau(t *testing.T) {
 
 // Fixed test-only trapdoors make a reproducible monomial SRS. Never use these
 // parameters for real proofs. Write raw Montgomery limbs in snarkjs order.
-func TestBLS381Ptau(t *testing.T) {
+func syntheticBLS381Ptau(t testing.TB) (string, []byte) {
+	t.Helper()
 	const power = 8
 	const n = 1 << power
 	_, _, g1, g2 := curve.Generators()
@@ -107,6 +110,46 @@ func TestBLS381Ptau(t *testing.T) {
 	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
+	return path, buf.Bytes()
+}
+
+func BenchmarkBLS381Phase1(b *testing.B) {
+	path, _ := syntheticBLS381Ptau(b)
+	for b.Loop() {
+		if _, err := ReadBLS381Phase1(path, 8); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestBLS381PtauParallel(t *testing.T) {
+	path, raw := syntheticBLS381Ptau(t)
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	serial, err := ReadBLS381Phase1(path, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.GOMAXPROCS(3) // Neither 511 nor 256 divides evenly.
+	parallel, err := ReadBLS381Phase1(path, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(serial, parallel) {
+		t.Fatal("parallel import changed SRS")
+	}
+	// Corrupt the last point of the G2 tau section.
+	end := 96 + 511*96 + 12 + 256*192
+	clear(raw[end-192 : end])
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadBLS381Phase1(path, 8); err == nil {
+		t.Fatal("accepted invalid final G2 tau point")
+	}
+}
+
+func TestBLS381Ptau(t *testing.T) {
+	path, raw := syntheticBLS381Ptau(t)
 	prefix, err := ReadBLS381Phase1(path, 3)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +157,7 @@ func TestBLS381Ptau(t *testing.T) {
 	if len(prefix.G1.Tau) != 15 || len(prefix.G2.Tau) != 8 {
 		t.Fatal("wrong prefix lengths")
 	}
-	checkBLS381Ptau(t, path, buf.Bytes())
+	checkBLS381Ptau(t, path, raw)
 }
 
 func checkBLS381Ptau(t *testing.T, path string, raw []byte) {
@@ -218,4 +261,19 @@ func checkBLS381Ptau(t *testing.T, path string, raw []byte) {
 	if groth16.Verify(proof, vk, wrong) == nil {
 		t.Fatal("accepted wrong output")
 	}
+}
+
+func BenchmarkBLS381PtauSetup(b *testing.B) {
+	path, _ := syntheticBLS381Ptau(b)
+	r, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &ptauBLSCircuit{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	cc := r.(*cs.R1CS)
+	for b.Loop() {
+		if _, err := setupBLS(cc, b.TempDir(), path); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(cc.GetNbConstraints()), "constraints")
 }
