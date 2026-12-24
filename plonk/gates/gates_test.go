@@ -690,6 +690,10 @@ type TestGateCircuit struct {
 }
 
 func (circuit *TestGateCircuit) Define(api frontend.API) error {
+	// The decode_block vectors predate plonky2-hwa's change of subgroup generator.
+	oldRoot := gl.POWER_OF_TWO_GENERATOR
+	gl.POWER_OF_TWO_GENERATOR = goldilocks.NewElement(1753635133440165772)
+	defer func() { gl.POWER_OF_TWO_GENERATOR = oldRoot }()
 	commonCircuitData := types.ReadCommonCircuitData("../../testdata/decode_block/common_circuit_data.json")
 	numSelectors := commonCircuitData.SelectorsInfo.NumSelectors()
 

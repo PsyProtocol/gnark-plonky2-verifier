@@ -1,11 +1,14 @@
 package types
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"os"
+	"reflect"
 
+	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 	"github.com/cf/gnark-plonky2-verifier/plonk/gates"
 )
 
@@ -28,9 +31,7 @@ type CommonCircuitDataRaw struct {
 			RateBits          uint64 `json:"rate_bits"`
 			CapHeight         uint64 `json:"cap_height"`
 			ProofOfWorkBits   uint64 `json:"proof_of_work_bits"`
-			ReductionStrategy struct {
-				ConstantArityBits []uint64 `json:"ConstantArityBits"`
-			} `json:"reduction_strategy"`
+			ReductionStrategy json.RawMessage `json:"reduction_strategy"`
 			NumQueryRounds uint64 `json:"num_query_rounds"`
 		} `json:"fri_config"`
 	} `json:"config"`
@@ -39,9 +40,7 @@ type CommonCircuitDataRaw struct {
 			RateBits          uint64 `json:"rate_bits"`
 			CapHeight         uint64 `json:"cap_height"`
 			ProofOfWorkBits   uint64 `json:"proof_of_work_bits"`
-			ReductionStrategy struct {
-				ConstantArityBits []uint64 `json:"ConstantArityBits"`
-			} `json:"reduction_strategy"`
+			ReductionStrategy json.RawMessage `json:"reduction_strategy"`
 			NumQueryRounds uint64 `json:"num_query_rounds"`
 		} `json:"config"`
 		Hiding             bool     `json:"hiding"`
@@ -65,93 +64,60 @@ type CommonCircuitDataRaw struct {
 }
 
 func ReadCommonCircuitData(path string) CommonCircuitData {
-	jsonFile, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		panic(err)
 	}
-
-	defer jsonFile.Close()
-	rawBytes, _ := io.ReadAll(jsonFile)
-
-	var raw CommonCircuitDataRaw
-	err = json.Unmarshal(rawBytes, &raw)
-	if err != nil {
-		panic(err)
-	}
-
-	var commonCircuitData CommonCircuitData
-	commonCircuitData.TranscriptVersion = raw.TranscriptVersion
-	commonCircuitData.PublicInputEncoding = raw.PublicInputEncoding
-	commonCircuitData.Config.NumWires = raw.Config.NumWires
-	commonCircuitData.Config.NumRoutedWires = raw.Config.NumRoutedWires
-	commonCircuitData.Config.NumConstants = raw.Config.NumConstants
-	commonCircuitData.Config.UseBaseArithmeticGate = raw.Config.UseBaseArithmeticGate
-	commonCircuitData.Config.SecurityBits = raw.Config.SecurityBits
-	commonCircuitData.Config.NumChallenges = raw.Config.NumChallenges
-	commonCircuitData.Config.ZeroKnowledge = raw.Config.ZeroKnowledge
-	commonCircuitData.Config.MaxQuotientDegreeFactor = raw.Config.MaxQuotientDegreeFactor
-
-	commonCircuitData.Config.FriConfig.RateBits = raw.Config.FriConfig.RateBits
-	commonCircuitData.Config.FriConfig.CapHeight = raw.Config.FriConfig.CapHeight
-	commonCircuitData.Config.FriConfig.ProofOfWorkBits = raw.Config.FriConfig.ProofOfWorkBits
-	commonCircuitData.Config.FriConfig.NumQueryRounds = raw.Config.FriConfig.NumQueryRounds
-	parseReductionStrategy(raw.Config.FriConfig.ReductionStrategy, &commonCircuitData.Config.FriConfig.ReductionStrategy)
-
-	commonCircuitData.FriParams.DegreeBits = raw.FriParams.DegreeBits
-	commonCircuitData.DegreeBits = raw.FriParams.DegreeBits
-	commonCircuitData.FriParams.Config.RateBits = raw.FriParams.Config.RateBits
-	commonCircuitData.FriParams.Config.CapHeight = raw.FriParams.Config.CapHeight
-	commonCircuitData.FriParams.Config.ProofOfWorkBits = raw.FriParams.Config.ProofOfWorkBits
-	commonCircuitData.FriParams.Config.NumQueryRounds = raw.FriParams.Config.NumQueryRounds
-	parseReductionStrategy(raw.FriParams.Config.ReductionStrategy, &commonCircuitData.FriParams.Config.ReductionStrategy)
-	commonCircuitData.FriParams.ReductionArityBits = raw.FriParams.ReductionArityBits
-
-	commonCircuitData.GateIds = raw.Gates
-
-	selectorGroupStart := []uint64{}
-	selectorGroupEnd := []uint64{}
-	for _, group := range raw.SelectorsInfo.Groups {
-		selectorGroupStart = append(selectorGroupStart, group.Start)
-		selectorGroupEnd = append(selectorGroupEnd, group.End)
-	}
-
-	commonCircuitData.SelectorsInfo = *gates.NewSelectorsInfo(
-		raw.SelectorsInfo.SelectorIndices,
-		selectorGroupStart,
-		selectorGroupEnd,
-	)
-
-	commonCircuitData.QuotientDegreeFactor = raw.QuotientDegreeFactor
-	commonCircuitData.NumGateConstraints = raw.NumGateConstraints
-	commonCircuitData.NumConstants = raw.NumConstants
-	commonCircuitData.NumPublicInputs = raw.NumPublicInputs
-	commonCircuitData.KIs = raw.KIs
-	commonCircuitData.NumPartialProducts = raw.NumPartialProducts
-
-	// Don't support circuits that have hiding enabled
-	if raw.FriParams.Hiding {
-		panic("Circuit has hiding enabled, which is not supported")
-	}
-
-	return commonCircuitData
+	return ReadCommonCircuitDataRaw(string(data))
 }
 
-// parseReductionStrategy parses the JSON reduction strategy and populates the FriReductionStrategy struct.
-// The JSON format is: {"ConstantArityBits": [4, 5]} or {"Fixed": [1,2,3]} or {"MinSize": 4}
-func parseReductionStrategy(rawStrategy struct {
-	ConstantArityBits []uint64 `json:"ConstantArityBits"`
-}, strategy *FriReductionStrategy) {
-	if len(rawStrategy.ConstantArityBits) == 2 {
-		strategy.Variant = 1 // ConstantArityBits
-		strategy.ArityBits = rawStrategy.ConstantArityBits[0]
-		strategy.FinalPolyBits = rawStrategy.ConstantArityBits[1]
-	} else if len(rawStrategy.ConstantArityBits) > 2 {
-		strategy.Variant = 0 // Fixed
-		strategy.FixedArityBits = rawStrategy.ConstantArityBits
-	} else {
-		strategy.Variant = 2 // MinSize with None
-		strategy.MaxArityBits = 0
+// Rust serializes an externally tagged enum. Read the tag separately so
+// duplicate keys cannot silently replace an earlier transcript parameter.
+func parseReductionStrategy(raw json.RawMessage) (FriReductionStrategy, error) {
+	var strategy FriReductionStrategy
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return strategy, errors.New("expected reduction_strategy object")
 	}
+	tag, err := decoder.Token()
+	if err != nil {
+		return strategy, err
+	}
+	switch tag {
+	case "ConstantArityBits", "Fixed":
+		var values []*uint64
+		if err := decoder.Decode(&values); err != nil || values == nil {
+			return strategy, fmt.Errorf("invalid %s array", tag)
+		}
+		bits := make([]uint64, len(values))
+		for i, value := range values {
+			if value == nil {
+				return strategy, fmt.Errorf("null %s parameter", tag)
+			}
+			bits[i] = *value
+		}
+		if tag == "Fixed" {
+			strategy.FixedArityBits = bits
+		} else {
+			if len(bits) != 2 {
+				return strategy, errors.New("ConstantArityBits requires two parameters")
+			}
+			strategy.Variant = 1
+			strategy.ArityBits, strategy.FinalPolyBits = bits[0], bits[1]
+		}
+	case "MinSize":
+		strategy.Variant = 2
+		// Rust serializes None as zero when observing the transcript.
+		if err := decoder.Decode(&strategy.MaxArityBits); err != nil {
+			return strategy, err
+		}
+	default:
+		return strategy, fmt.Errorf("unknown reduction_strategy variant %v", tag)
+	}
+	if decoder.More() {
+		return strategy, errors.New("expected exactly one reduction_strategy variant")
+	}
+	return strategy, nil
 }
 
 func ReadCommonCircuitDataRaw(data string) CommonCircuitData {
@@ -172,6 +138,38 @@ func ParseCommonCircuitData(data string) (CommonCircuitData, error) {
 		return CommonCircuitData{}, errors.New("FRI hiding is unsupported")
 	}
 
+	config, params := raw.Config.FriConfig, raw.FriParams.Config
+	strategy, err := parseReductionStrategy(config.ReductionStrategy)
+	if err != nil {
+		return CommonCircuitData{}, fmt.Errorf("config.fri_config.reduction_strategy: %w", err)
+	}
+	other, err := parseReductionStrategy(params.ReductionStrategy)
+	if err != nil {
+		return CommonCircuitData{}, fmt.Errorf("fri_params.config.reduction_strategy: %w", err)
+	}
+	if !reflect.DeepEqual(strategy, other) || config.CapHeight != params.CapHeight || config.RateBits != params.RateBits ||
+		config.NumQueryRounds != params.NumQueryRounds || config.ProofOfWorkBits != params.ProofOfWorkBits {
+		return CommonCircuitData{}, errors.New("inconsistent FRI configurations")
+	}
+	degree := raw.FriParams.DegreeBits
+	if degree > gl.TWO_ADICITY || config.RateBits > gl.TWO_ADICITY-degree {
+		return CommonCircuitData{}, errors.New("FRI domain exceeds Goldilocks two-adicity")
+	}
+	for _, bits := range raw.FriParams.ReductionArityBits {
+		if bits > degree {
+			return CommonCircuitData{}, errors.New("FRI reduction arity exceeds remaining degree bits")
+		}
+		degree -= bits
+	}
+	if config.CapHeight > degree+config.RateBits {
+		return CommonCircuitData{}, errors.New("FRI cap_height exceeds reduced domain")
+	}
+	for _, id := range raw.Gates {
+		if err := gates.ValidateCosetInterpolationGate(id); err != nil {
+			return CommonCircuitData{}, err
+		}
+	}
+
 	var commonCircuitData CommonCircuitData
 	commonCircuitData.TranscriptVersion = raw.TranscriptVersion
 	commonCircuitData.PublicInputEncoding = raw.PublicInputEncoding
@@ -188,7 +186,7 @@ func ParseCommonCircuitData(data string) (CommonCircuitData, error) {
 	commonCircuitData.Config.FriConfig.CapHeight = raw.Config.FriConfig.CapHeight
 	commonCircuitData.Config.FriConfig.ProofOfWorkBits = raw.Config.FriConfig.ProofOfWorkBits
 	commonCircuitData.Config.FriConfig.NumQueryRounds = raw.Config.FriConfig.NumQueryRounds
-	parseReductionStrategy(raw.Config.FriConfig.ReductionStrategy, &commonCircuitData.Config.FriConfig.ReductionStrategy)
+	commonCircuitData.Config.FriConfig.ReductionStrategy = strategy
 
 	commonCircuitData.FriParams.DegreeBits = raw.FriParams.DegreeBits
 	commonCircuitData.DegreeBits = raw.FriParams.DegreeBits
@@ -196,7 +194,7 @@ func ParseCommonCircuitData(data string) (CommonCircuitData, error) {
 	commonCircuitData.FriParams.Config.CapHeight = raw.FriParams.Config.CapHeight
 	commonCircuitData.FriParams.Config.ProofOfWorkBits = raw.FriParams.Config.ProofOfWorkBits
 	commonCircuitData.FriParams.Config.NumQueryRounds = raw.FriParams.Config.NumQueryRounds
-	parseReductionStrategy(raw.FriParams.Config.ReductionStrategy, &commonCircuitData.FriParams.Config.ReductionStrategy)
+	commonCircuitData.FriParams.Config.ReductionStrategy = other
 	commonCircuitData.FriParams.ReductionArityBits = raw.FriParams.ReductionArityBits
 
 	commonCircuitData.GateIds = raw.Gates

@@ -5,8 +5,11 @@ import (
 	"testing"
 )
 
+const testFriConfig = `{"reduction_strategy":{"ConstantArityBits":[4,5]}}`
+const testFriFields = `"config":{"fri_config":` + testFriConfig + `},"fri_params":{"config":` + testFriConfig + `}`
+
 func TestBLS381InvalidJSON(t *testing.T) {
-	const common = `{"transcript_version":"bls12_381_poseidon_v1","public_input_encoding":"u32_le","num_public_inputs":2}`
+	const common = `{"transcript_version":"bls12_381_poseidon_v1","public_input_encoding":"u32_le","num_public_inputs":2,` + testFriFields + `}`
 	const prefix = `{"public_inputs":[1,2],"proof":{"wires_cap":["1"],"plonk_zs_partial_products_cap":["2"],"quotient_polys_cap":["3"],`
 	const proof = prefix + `"openings":{"wires":[[1,2]]}}}`
 	const verifier = `{"circuit_digest":"1","constants_sigmas_cap":["2"]}`

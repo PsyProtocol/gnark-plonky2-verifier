@@ -96,8 +96,9 @@ func TestExplicitCurveAPI(t *testing.T) {
 }
 
 func TestCurveAPIMismatchBeforeIO(t *testing.T) {
-	const bn = `{"transcript_version":"bn254_poseidon_v1"}`
-	const bls = `{"transcript_version":"bls12_381_poseidon_v1"}`
+	const legacy = `{` + testFriFields + `}`
+	const bn = `{"transcript_version":"bn254_poseidon_v1",` + testFriFields + `}`
+	const bls = `{"transcript_version":"bls12_381_poseidon_v1",` + testFriFields + `}`
 	for _, tc := range []struct {
 		name           string
 		wrong          []string
@@ -106,13 +107,13 @@ func TestCurveAPIMismatchBeforeIO(t *testing.T) {
 		prove          func(string, string, string, string) (string, string)
 		provePhase1    func(string, string, string, string, string) (string, string)
 	}{
-		{"default", []string{bn, "{}"}, SetupJSON, CompileCircuitJSON, SetupFromPhase1JSON, GenerateProof, GenerateProofFromPhase1},
-		{"BLS381", []string{bn, "{}"}, SetupJSONBLS381, CompileCircuitJSONBLS381, SetupFromPhase1JSONBLS381, GenerateProofBLS381, GenerateProofFromPhase1BLS381},
+		{"default", []string{bn, legacy}, SetupJSON, CompileCircuitJSON, SetupFromPhase1JSON, GenerateProof, GenerateProofFromPhase1},
+		{"BLS381", []string{bn, legacy}, SetupJSONBLS381, CompileCircuitJSONBLS381, SetupFromPhase1JSONBLS381, GenerateProofBLS381, GenerateProofFromPhase1BLS381},
 		{"BN254", []string{bls}, SetupJSONBN254, CompileCircuitJSONBN254, SetupFromPhase1JSONBN254, GenerateProofBN254, GenerateProofFromPhase1BN254},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "uncreated")
-			for _, common := range append(tc.wrong, `{"transcript_version":"unknown"}`) {
+			for _, common := range append(tc.wrong, `{"transcript_version":"unknown",` + testFriFields + `}`) {
 				for _, err := range []error{tc.setup(common, "", "", out), tc.compile(common, "", "", out), tc.setupPhase1(common, "", "", out, "missing.ptau")} {
 					if err == nil || !strings.Contains(err.Error(), "transcript") {
 						t.Fatalf("%s: %v", common, err)
@@ -132,7 +133,7 @@ func TestCurveAPIMismatchBeforeIO(t *testing.T) {
 			}
 		})
 	}
-	for _, common := range []string{bn, "{}"} {
+	for _, common := range []string{bn, legacy} {
 		if err := CompileCircuitJSONBN254(common, "", "", ""); err == nil || !strings.Contains(err.Error(), "proof:") {
 			t.Fatalf("BN254 metadata rejected: %v", err)
 		}

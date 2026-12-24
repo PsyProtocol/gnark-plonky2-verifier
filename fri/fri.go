@@ -94,6 +94,35 @@ func (f *Chip) fromOpeningsAndAlpha(
 	return reducedOpenings
 }
 
+// lookup selects a little-endian index without overwriting the proof.
+// Consume pairs first to preserve the two Lookup2 levels for 16 entries.
+func lookup[T any](index []frontend.Variable, values []T,
+	pair func(frontend.Variable, frontend.Variable, T, T, T, T) T,
+	single func(frontend.Variable, T, T) T,
+) T {
+	if len(values) == 0 || len(values) != 1<<len(index) {
+		panic("FRI lookup size does not match index width")
+	}
+	for len(index) >= 2 {
+		next := make([]T, len(values)/4)
+		for j := range next {
+			i := 4 * j
+			next[j] = pair(index[0], index[1], values[i], values[i+1], values[i+2], values[i+3])
+		}
+		values, index = next, index[2:]
+	}
+	if len(index) == 1 {
+		return single(index[0], values[0], values[1])
+	}
+	return values[0]
+}
+
+func lookupCap(api frontend.API, index []frontend.Variable, cap variables.FriMerkleCap) frontend.Variable {
+	return lookup(index, cap, api.Lookup2, func(bit, low, high frontend.Variable) frontend.Variable {
+		return api.Select(bit, high, low)
+	})
+}
+
 func (f *Chip) verifyMerkleProofToCapWithCapIndex(
 	leafData []gl.Variable,
 	leafIndexBits []frontend.Variable,
@@ -115,31 +144,7 @@ func (f *Chip) verifyMerkleProofToCapWithCapIndex(
 		currentDigest = state[0]
 	}
 
-	// We assume that the cap_height is 4.  Create two levels of the Lookup2 circuit
-	if len(capIndexBits) != 4 || len(merkleCap) != 16 {
-		errorMsg, _ := fmt.Printf(
-			"capIndexBits length should be 4 and the merkleCap length should be 16.  Actual values (capIndexBits: %d, merkleCap: %d)\n",
-			len(capIndexBits),
-			len(merkleCap),
-		)
-		panic(errorMsg)
-	}
-
-	const NUM_LEAF_LOOKUPS = 4
-	// Each lookup gadget will connect to 4 merkleCap entries
-	const STRIDE_LENGTH = 4
-	var leafLookups [NUM_LEAF_LOOKUPS]poseidon.NativeHashOut
-	// First create the "leaf" lookup2 circuits
-	// This will use the least significant bits of the capIndexBits array
-	for i := 0; i < NUM_LEAF_LOOKUPS; i++ {
-		leafLookups[i] = f.api.Lookup2(
-			capIndexBits[0], capIndexBits[1],
-			merkleCap[i*STRIDE_LENGTH], merkleCap[i*STRIDE_LENGTH+1], merkleCap[i*STRIDE_LENGTH+2], merkleCap[i*STRIDE_LENGTH+3],
-		)
-	}
-
-	// Use the most 2 significant bits of the capIndexBits array for the "root" lookup
-	merkleCapEntry := f.api.Lookup2(capIndexBits[2], capIndexBits[3], leafLookups[0], leafLookups[1], leafLookups[2], leafLookups[3])
+	merkleCapEntry := lookupCap(f.api, capIndexBits, merkleCap)
 	f.api.AssertIsEqual(currentDigest, merkleCapEntry)
 }
 
@@ -412,10 +417,6 @@ func (f *Chip) computeEvaluationChecked(
 	if (len(evals)) != arity {
 		panic("len(evals) != arity")
 	}
-	if arityBits > 8 {
-		panic("currently assuming that arityBits is <= 8")
-	}
-
 	g := gl.PrimitiveRootOfUnity(arityBits)
 	gInv := goldilocks.NewElement(0)
 	gInv.Exp(g, big.NewInt(int64(arity-1)))
@@ -425,8 +426,8 @@ func (f *Chip) computeEvaluationChecked(
 	// OPTIMIZE - Since the size of the evals array should be constant (e.g. 2^arityBits),
 	//        we can just hard code the permutation.
 	permutedEvals := make([]gl.QuadraticExtensionVariable, len(evals))
-	for i := uint8(0); i <= uint8(len(evals)-1); i++ {
-		newIndex := bits.Reverse8(i) >> (8 - arityBits)
+	for i := range evals {
+		newIndex := bits.Reverse64(uint64(i)) >> (64 - arityBits)
 		permutedEvals[newIndex] = evals[i]
 	}
 
@@ -558,38 +559,7 @@ func (f *Chip) verifyQueryRound(
 		cosetIndexBits := xIndexBits[arityBits:]
 		xIndexWithinCosetBits := xIndexBits[:arityBits]
 
-		// Assumes that the arity bits will be 4.  That means that the range of
-		// xIndexWithCoset is [0,2^4-1].  This is based on plonky2's circuit recursive
-		// config:  https://github.com/mir-protocol/plonky2/blob/main/plonky2/src/plonk/circuit_data.rs#L63
-		// Will use a two levels tree of 4-selector gadgets.
-		if arityBits != 4 {
-			panic("assuming arity bits is 4")
-		}
-
-		const NUM_LEAF_LOOKUPS = 4
-		var leafLookups [NUM_LEAF_LOOKUPS]gl.QuadraticExtensionVariable
-		// First create the "leaf" lookup2 circuits
-		// The will use the least significant bits of the xIndexWithCosetBits array
-		for i := 0; i < NUM_LEAF_LOOKUPS; i++ {
-			leafLookups[i] = f.gl.Lookup2(
-				xIndexWithinCosetBits[0],
-				xIndexWithinCosetBits[1],
-				evals[i*NUM_LEAF_LOOKUPS],
-				evals[i*NUM_LEAF_LOOKUPS+1],
-				evals[i*NUM_LEAF_LOOKUPS+2],
-				evals[i*NUM_LEAF_LOOKUPS+3],
-			)
-		}
-
-		// Use the most 2 significant bits of the xIndexWithCosetBits array for the "root" lookup
-		newEval := f.gl.Lookup2(
-			xIndexWithinCosetBits[2],
-			xIndexWithinCosetBits[3],
-			leafLookups[0],
-			leafLookups[1],
-			leafLookups[2],
-			leafLookups[3],
-		)
+		newEval := lookup(xIndexWithinCosetBits, evals, f.gl.Lookup2, f.gl.Lookup)
 		f.gl.AssertIsEqual(newEval[0], oldEval[0])
 		f.gl.AssertIsEqual(newEval[1], oldEval[1])
 

@@ -124,3 +124,55 @@ func TestSubgroupPointWindowTails(t *testing.T) {
 		}
 	}
 }
+
+type friLookupCircuit struct {
+	Bits [5]frontend.Variable
+	Index frontend.Variable
+}
+
+func (c *friLookupCircuit) Define(api frontend.API) error {
+	chip := gl.New(api)
+	for width := 0; width <= len(c.Bits); width++ {
+		cap := make([]frontend.Variable, 1<<width)
+		evals := make([]gl.QuadraticExtensionVariable, len(cap))
+		for i := range cap {
+			cap[i] = i
+			evals[i] = gl.NewQuadraticExtensionVariable(gl.NewVariable(i), gl.NewVariable(i+1))
+		}
+		index := c.Bits[:width]
+		entry := lookupCap(api, index, cap)
+		eval := lookup(index, evals, chip.Lookup2, chip.Lookup)
+		want := frontend.Variable(0)
+		if width != 0 {
+			want = api.FromBinary(index...)
+		}
+		api.AssertIsEqual(entry, want)
+		api.AssertIsEqual(eval[0].Limb, want)
+		api.AssertIsEqual(eval[1].Limb, api.Add(want, 1))
+		if width == len(c.Bits) {
+			api.AssertIsEqual(entry, c.Index)
+		}
+	}
+	return nil
+}
+
+func TestFriLookup(t *testing.T) {
+	field := ecc.BN254.ScalarField()
+	cs, err := frontend.Compile(field, r1cs.NewBuilder, &friLookupCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 32; i++ {
+		assignment := friLookupCircuit{Index: i}
+		for j := range assignment.Bits {
+			assignment.Bits[j] = (i >> j) & 1
+		}
+		w, err := frontend.NewWitness(&assignment, field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cs.IsSolved(w); err != nil {
+			t.Fatalf("index %d: %v", i, err)
+		}
+	}
+}

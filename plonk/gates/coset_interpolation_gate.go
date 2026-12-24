@@ -11,43 +11,61 @@ import (
 	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
 )
 
-var cosetInterpolationGateRegex = regexp.MustCompile(`CosetInterpolationGate { subgroup_bits: (?P<subgroupBits>[0-9]+), degree: (?P<degree>[0-9]+), barycentric_weights: \[(?P<barycentricWeights>[0-9, ]+)\], _phantom: PhantomData<plonky2_field::goldilocks_field::GoldilocksField> }<D=2>`)
+var cosetInterpolationGateRegex = regexp.MustCompile(`^CosetInterpolationGate { subgroup_bits: (?P<subgroupBits>[0-9]+), degree: (?P<degree>[0-9]+), barycentric_weights: \[(?P<barycentricWeights>[0-9, ]+)\], _phantom: PhantomData<plonky2_field::goldilocks_field::GoldilocksField> }<D=2>$`)
 
 func deserializeCosetInterpolationGate(parameters map[string]string) Gate {
-	// Has the format CosetInterpolationGate { subgroup_bits: 4, degree: 6, barycentric_weights: [17293822565076172801, 18374686475376656385, 18446744069413535745, 281474976645120, 17592186044416, 18446744069414584577, 18446744000695107601, 18446744065119617025, 1152921504338411520, 72057594037927936, 18446744069415632897, 18446462594437939201, 18446726477228539905, 18446744069414584065, 68719476720, 4294967296], _phantom: PhantomData<plonky2_field::goldilocks_field::GoldilocksField> }<D=2>
-	subgroupBits, hasSubgroupBits := parameters["subgroupBits"]
-	degree, hasDegree := parameters["degree"]
-	barycentricWeights, hasBarycentricWeights := parameters["barycentricWeights"]
-
-	if !hasSubgroupBits || !hasDegree || !hasBarycentricWeights {
-		panic("missing subgroupBits, degree or barycentricWeights in CosetInterpolationGate")
-	}
-
-	subgroupBitsInt, err := strconv.ParseUint(subgroupBits, 10, 64)
+	gate, err := parseCosetInterpolationGate(parameters)
 	if err != nil {
-		panic("invalid subgroupBits in CosetInterpolationGate")
+		panic(err)
+	}
+	return gate
+}
+
+// ValidateCosetInterpolationGate reports invalid metadata before circuit construction.
+func ValidateCosetInterpolationGate(id string) error {
+	if !strings.Contains(id, "CosetInterpolationGate") {
+		return nil
+	}
+	matches := cosetInterpolationGateRegex.FindStringSubmatch(id)
+	if matches == nil {
+		return fmt.Errorf("invalid CosetInterpolationGate ID")
+	}
+	parameters := make(map[string]string)
+	for i, name := range cosetInterpolationGateRegex.SubexpNames() {
+		parameters[name] = matches[i]
+	}
+	_, err := parseCosetInterpolationGate(parameters)
+	return err
+}
+
+func parseCosetInterpolationGate(parameters map[string]string) (Gate, error) {
+	subgroupBits, err := strconv.ParseUint(parameters["subgroupBits"], 10, 64)
+	if err != nil || subgroupBits > gl.TWO_ADICITY {
+		return nil, fmt.Errorf("invalid subgroup_bits in CosetInterpolationGate")
+	}
+	degree, err := strconv.ParseUint(parameters["degree"], 10, 64)
+	if err != nil || degree < 2 {
+		return nil, fmt.Errorf("invalid degree in CosetInterpolationGate")
 	}
 
-	degreeInt, err := strconv.ParseUint(degree, 10, 64)
-	if err != nil {
-		panic("invalid degree in CosetInterpolationGate")
+	weights := strings.Split(parameters["barycentricWeights"], ",")
+	if uint64(len(weights)) != uint64(1)<<subgroupBits {
+		return nil, fmt.Errorf("invalid barycentric_weights length in CosetInterpolationGate")
 	}
-	if degreeInt < 2 {
-		panic("degree must be at least 2 in CosetInterpolationGate")
-	}
-
-	barycentricWeightsStr := strings.Split(barycentricWeights, ",")
-	barycentricWeightsInt := make([]goldilocks.Element, len(barycentricWeightsStr))
-	for i, barycentricWeightStr := range barycentricWeightsStr {
-		barycentricWeightStr = strings.TrimSpace(barycentricWeightStr)
-		barycentricWeightInt, err := strconv.ParseUint(barycentricWeightStr, 10, 64)
-		if err != nil {
-			panic("invalid barycentricWeights in CosetInterpolationGate")
+	// At a root x of X^n - 1, the inverse derivative is x/n.
+	expected := gl.TwoAdicSubgroup(subgroupBits)
+	n := goldilocks.NewElement(uint64(len(expected)))
+	n.Inverse(&n)
+	for i, value := range weights {
+		expected[i].Mul(&expected[i], &n)
+		weight, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		// Rust Debug can emit an unreduced Goldilocks representative.
+		actual := goldilocks.NewElement(weight)
+		if err != nil || !actual.Equal(&expected[i]) {
+			return nil, fmt.Errorf("invalid CosetInterpolationGate barycentric_weights[%d]", i)
 		}
-		barycentricWeightsInt[i].SetUint64(barycentricWeightInt)
 	}
-
-	return NewCosetInterpolationGate(subgroupBitsInt, degreeInt, barycentricWeightsInt)
+	return NewCosetInterpolationGate(subgroupBits, degree, expected), nil
 }
 
 type CosetInterpolationGate struct {

@@ -3,6 +3,9 @@ package plonk_test
 import (
 	"testing"
 
+	gl "github.com/cf/gnark-plonky2-verifier/goldilocks"
+	"github.com/consensys/gnark-crypto/field/goldilocks"
+
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/test"
@@ -37,6 +40,10 @@ func (circuit *TestPlonkCircuit) Define(api frontend.API) error {
 }
 
 func TestPlonkDecodeBlock(t *testing.T) {
+	// These vectors predate plonky2-hwa's change of subgroup generator.
+	oldRoot := gl.POWER_OF_TWO_GENERATOR
+	gl.POWER_OF_TWO_GENERATOR = goldilocks.NewElement(1753635133440165772)
+	t.Cleanup(func() { gl.POWER_OF_TWO_GENERATOR = oldRoot })
 	assert := test.NewAssert(t)
 
 	proofWithPIsFilename := "../testdata/decode_block/proof_with_public_inputs.json"
