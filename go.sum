@@ -1,5 +1,5 @@
-github.com/PsyProtocol/gnark v0.0.0-20261218151445-773aaab5cd0a h1:7tLh/8JBUJXBDqQNciLXHynBnTKWGgiq2ZbPXLkBTgg=
-github.com/PsyProtocol/gnark v0.0.0-20261218151445-773aaab5cd0a/go.mod h1:5KZCuhq5kKyn5s4R0nAzFxlRnGyVDoS2+0nEE6/EoPk=
+github.com/PsyProtocol/gnark v0.0.0-20261225070818-ca94871b0a61 h1:ilKhO6I9QUZzr1n7Rch/9Y74oJLRWF1LJyPV/pV/CUQ=
+github.com/PsyProtocol/gnark v0.0.0-20261225070818-ca94871b0a61/go.mod h1:HsPXy7S31zgDUuY6Bh6NEB+bqHC5vzxxs2n5vJp3eso=
 github.com/bits-and-blooms/bitset v1.25.0 h1:0Ro0qF4abCkM6SqWPVj29sFhAbMPAZpaDD7xhJ10beM=
 github.com/bits-and-blooms/bitset v1.25.0/go.mod h1:7hO7Gc7Pp1vODcmWvKMRA9BNmbv6a/7QIWpPxHddWR8=
 github.com/blang/semver/v4 v4.0.0 h1:1PFHFE6yCCTv8C1TeyNNarDzntLi7wMI5i/pzqYIsAM=
