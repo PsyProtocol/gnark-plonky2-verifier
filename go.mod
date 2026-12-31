@@ -25,4 +25,4 @@ require (
 	golang.org/x/sys v0.49.0 // indirect
 )
 
-replace github.com/consensys/gnark => github.com/PsyProtocol/gnark v0.0.0-20261225070818-ca94871b0a61
+replace github.com/consensys/gnark => github.com/PsyProtocol/gnark v0.0.0-20261229092939-f4797d50a17b
