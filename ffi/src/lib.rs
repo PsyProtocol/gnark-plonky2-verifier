@@ -300,3 +300,66 @@ mod phase2_tests {
         assert!(contribute_groth16_phase2(&challenge, &first).is_err());
     }
 }
+
+fn phase2_result(error: *mut std::os::raw::c_char) -> Result<(), String> {
+    // phase2Result always returns a new C string, even on success.
+    let message = unsafe { OwnedCString(error).into_string() };
+    if message.is_empty() { Ok(()) } else { Err(message) }
+}
+
+/// Check the canonical encoding and public key of a Phase 2 chain head.
+/// This does not establish the origin of the challenge.
+pub fn validate_phase2(challenge: &[u8]) -> Result<(), String> {
+    unsafe { phase2_result(bindings::ValidatePhase2(challenge.as_ptr().cast_mut(), challenge.len(), 0)) }
+}
+
+/// Additionally require the initial generator values and empty update proof.
+pub fn validate_initial_phase2(challenge: &[u8]) -> Result<(), String> {
+    unsafe { phase2_result(bindings::ValidatePhase2(challenge.as_ptr().cast_mut(), challenge.len(), 1)) }
+}
+
+/// Return a fresh public response to an initial challenge or previous response.
+pub fn contribute_phase2(challenge: &[u8]) -> Result<Vec<u8>, String> {
+    // Only the first contribution increases the length, by one SHA-256 digest.
+    let capacity = challenge.len().checked_add(32).ok_or("Phase 2 input too large")?;
+    let mut response = vec![0; capacity];
+    let mut written = 0;
+    // Go reads the input synchronously and copies at most capacity bytes into Rust memory.
+    unsafe {
+        phase2_result(bindings::ContributePhase2(
+            challenge.as_ptr().cast_mut(), challenge.len(), response.as_mut_ptr(), capacity, &mut written,
+        ))?;
+    }
+    response.truncate(written);
+    Ok(response)
+}
+
+/// Verify one response against an already authenticated head.
+/// Use verify_groth16_phase2 for the transcript and frozen input checks.
+pub fn verify_phase2(challenge: &[u8], response: &[u8]) -> Result<(), String> {
+    unsafe {
+        phase2_result(bindings::VerifyPhase2(
+            challenge.as_ptr().cast_mut(), challenge.len(), response.as_ptr().cast_mut(), response.len(),
+        ))
+    }
+}
+
+/// Local tests only. Each index (0..=3) selects a small independent circuit.
+#[cfg(feature = "phase2-test")]
+pub fn create_test_phase2(index: u32) -> Result<Vec<u8>, String> {
+    let mut challenge = vec![0; 4096];
+    let mut written = 0;
+    unsafe {
+        phase2_result(bindings::CreateTestPhase2(
+            index, challenge.as_mut_ptr(), challenge.len(), &mut written,
+        ))?;
+    }
+    challenge.truncate(written);
+    Ok(challenge)
+}
+
+/// Serve these two assets together from the coordinator.
+#[cfg(feature = "phase2-wasm")]
+pub const PHASE2_WASM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/contribute.wasm"));
+#[cfg(feature = "phase2-wasm")]
+pub const PHASE2_WASM_EXEC_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/wasm_exec.js"));

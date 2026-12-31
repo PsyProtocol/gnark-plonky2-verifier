@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -151,91 +152,20 @@ func checkPhase1Domain(r1cs *csbls.R1CS, phase1 *mpcsetup.SrsCommons) error {
 
 // v0.16 binds each response to the SHA-256 of the previous canonical state.
 func loadPhase2State(path string) (*mpcsetup.Phase2, string, error) {
-	if err := checkPhase2StateBounds(path); err != nil {
-		return nil, "", err
-	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, "", err
 	}
-	var state mpcsetup.Phase2
-	_, err = state.ReadFrom(f)
-	closeErr := f.Close()
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, "", err
+	}
+	state, digest, err := readPhase2State(f, info.Size())
 	if err != nil {
 		return nil, "", fmt.Errorf("decode %s: %w", path, err)
 	}
-	if closeErr != nil {
-		return nil, "", closeErr
-	}
-	h := sha256.New()
-	if _, err := state.WriteTo(h); err != nil {
-		return nil, "", err
-	}
-	fileSha256, _, err := sha256File(path)
-	if err != nil {
-		return nil, "", err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != fileSha256 {
-		return nil, "", fmt.Errorf("noncanonical Phase 2 encoding: %s", path)
-	}
-	return &state, fileSha256, nil
-}
-
-// readU32BEAt reads one big-endian uint32 at the given file offset.
-func readU32BEAt(path string, offset int64) (uint32, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	var raw [4]byte
-	if _, err := f.ReadAt(raw[:], offset); err != nil {
-		return 0, fmt.Errorf("read %s at %d: %w", path, offset, err)
-	}
-	return binary.BigEndian.Uint32(raw[:]), nil
-}
-
-// checkPhase2StateBounds pre-validates the slice length prefixes of a Phase2
-// state file: the fork's decoder allocates the declared slice length before
-// reading elements, so a crafted prefix must be rejected against the real file
-// size first. Only commitment-free states are supported.
-func checkPhase2StateBounds(path string) error {
-	stat, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	const fixedHeaderLen = 2 + curve.SizeOfG1AffineCompressed // commitment count, G1 delta
-	header, err := readU32BEAt(path, 0)
-	if err != nil {
-		return err
-	}
-	if header>>16 != 0 {
-		return fmt.Errorf("unsupported Phase 2 commitment count")
-	}
-	lLen, err := readU32BEAt(path, fixedHeaderLen)
-	if err != nil {
-		return err
-	}
-	zLenOffset := int64(fixedHeaderLen) + 4 + curve.SizeOfG1AffineCompressed*int64(lLen)
-	zLen, err := readU32BEAt(path, zLenOffset)
-	if err != nil {
-		return err
-	}
-	// G2 delta, compressed delta proof, one-byte challenge length, challenge.
-	end := zLenOffset + 4 + curve.SizeOfG1AffineCompressed*int64(zLen) + 2*curve.SizeOfG2AffineCompressed + curve.SizeOfG1AffineCompressed
-	tail, err := readU32BEAt(path, end-3)
-	if err != nil {
-		return err
-	}
-	size := int64(tail & 255)
-	if size != 0 && size != sha256.Size {
-		return fmt.Errorf("invalid Phase 2 challenge length")
-	}
-	expectedSize := end + 1 + size
-	if expectedSize != stat.Size() {
-		return fmt.Errorf("%s: declared slice lengths imply %d bytes but the file has %d", path, expectedSize, stat.Size())
-	}
-	return nil
+	return state, digest, nil
 }
 
 func writeCeremonyFile(writerTo io.WriterTo, path string) (string, int64, error) {
@@ -266,7 +196,14 @@ func writeCeremonyFileExclusive(writerTo io.WriterTo, path string) (string, int6
 		}
 		return "", 0, err
 	}
-	size, err := writerTo.WriteTo(f)
+	// Hash only successfully written blocks. A failed flush or close must
+	// never produce a receipt, even when the encoder returned success.
+	h := sha256.New()
+	out := bufio.NewWriterSize(io.MultiWriter(f, h), 128<<10)
+	size, err := writerTo.WriteTo(out)
+	if err == nil {
+		err = out.Flush()
+	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -274,8 +211,7 @@ func writeCeremonyFileExclusive(writerTo io.WriterTo, path string) (string, int6
 		os.Remove(path)
 		return "", 0, err
 	}
-	digest, _, err := sha256File(path)
-	return digest, size, err
+	return hex.EncodeToString(h.Sum(nil)), size, nil
 }
 
 // CeremonyInit freezes one circuit's Phase 2 ceremony: it derives the initial
@@ -390,6 +326,16 @@ func CeremonyContribute(challengePath, responsePath string) (*CeremonyReceipt, e
 	if responseStat, statErr := os.Stat(responsePath); statErr == nil && os.SameFile(challengeStat, responseStat) {
 		return nil, fmt.Errorf("response path resolves to the challenge file")
 	}
+	// Reject an occupied output before decoding a large challenge. Keep
+	// O_EXCL on both writes to handle a concurrent creator.
+	receiptPath := responsePath + ceremonyReceiptSuffix
+	for _, path := range []string{responsePath, receiptPath} {
+		if _, err := os.Lstat(path); err == nil {
+			return nil, fmt.Errorf("%s already exists: %w", path, os.ErrExist)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
 	state, challengeSha256, err := loadPhase2State(challengePath)
 	if err != nil {
 		return nil, err
@@ -421,7 +367,6 @@ func CeremonyContribute(challengePath, responsePath string) (*CeremonyReceipt, e
 		os.Remove(responsePath)
 		return nil, err
 	}
-	receiptPath := responsePath + ceremonyReceiptSuffix
 	receiptFile, err := os.OpenFile(receiptPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		os.Remove(responsePath)
@@ -521,24 +466,9 @@ func verifyCeremonyChain(dir string) (*verifiedCeremonyChain, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := checkContributionShape(previous, current); err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Base(files[i]), err)
-		}
-		record, err := ceremonyPublicKeyRecord(&current.Delta)
+		record, err := verifyPhase2Transition(previous, current)
 		if err != nil {
-			return nil, err
-		}
-		var verifyErr error
-		func() {
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					verifyErr = fmt.Errorf("contribution %d contains invalid points: %v", i, recovered)
-				}
-			}()
-			verifyErr = previous.Verify(current)
-		}()
-		if verifyErr != nil {
-			return nil, fmt.Errorf("verify %s against %s: %w", filepath.Base(files[i]), filepath.Base(files[i-1]), verifyErr)
+			return nil, fmt.Errorf("verify %s against %s: %w", filepath.Base(files[i]), filepath.Base(files[i-1]), err)
 		}
 		chain.records = append(chain.records, CeremonyContributionRecord{
 			File:                 filepath.Base(files[i]),

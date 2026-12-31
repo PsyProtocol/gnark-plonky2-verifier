@@ -38,9 +38,62 @@ To test a Cardano file, place `pot23_final_08.ptau` at the repository root or
 set `PSY_CARDANO_PTAU_08` to its absolute path and run
 `go test ./worker -run '^TestCardanoBLS381Ptau$' -count=1 -v`.
 
+## Phase 2 contributors and coordinators
+
+The `gnark-plonky2-verifier-ffi` crate in `ffi/` accepts canonical, compressed
+BLS12-381 Phase 2 bytes for commitment-free circuits. The existing file APIs
+remain available. Rust callers can use the following functions without
+creating a contribution directory.
+
+| Rust function | Use |
+|---|---|
+| `validate_initial_phase2(&[u8])` | Check initial challenge encoding, generators and empty proof. |
+| `validate_phase2(&[u8])` | Check the shape of a challenge or previous response. |
+| `contribute_phase2(&[u8])` | Generate a fresh contribution locally and return public response bytes. |
+| `verify_phase2(&[u8], &[u8])` | Check a single response against a trusted head. |
+| `create_test_phase2(index)` | Generate a small local challenge, indices 0 through 3. Requires the opt-in `phase2-test` feature. |
+
+Only advance the head if verification succeeds and the predecessor is still
+current. Apply upload limits before decoding. For final acceptance, run
+`verify_groth16_phase2` on the full transcript with the frozen PTAU and R1CS.
+A single transition check cannot establish the origin of a challenge.
+
+Enable `phase2-wasm` on the native Rust crate to build and embed both assets
+with the same Go toolchain. Serve `PHASE2_WASM` as `application/wasm` and
+`PHASE2_WASM_EXEC_JS` as `text/javascript`. In a dedicated Web Worker, load
+the runtime script, construct `const go = new Go()`, instantiate the module
+with `go.importObject` and call `go.run(instance)`. The program registers
+`self.contribute(Uint8Array)` synchronously and keeps running. It returns a
+public Uint8Array or null on failure. Terminate the worker after each call.
+The coordinator needs no Go source or separate Go service. Building the
+crate still requires Go and a native C toolchain.
+
+For the single-circuit worker pool, see `cmd/phase2wasm/batch_js.go` and
+`psy-ceremony/web/worker.js`. One leader binds the update proof to the
+verified SHA-256 of the entire compressed challenge. Up to seven helper
+instances generate ephemeral public keys and receive individually sealed
+HPKE messages. Keep the WASM, scripts and worker creation in the same
+trusted application. The envelopes protect the scalar in transit and do
+not authenticate the origin of the scripts or public keys. Each instance
+processes at most 1,024 points per call. Discard partial output on errors
+and terminate all workers after a response or cancellation.
+
+Run the WASM batch tests with the Go toolchain specified in go.mod and Node.js.
+
+```sh
+GOMAXPROCS=1 GOOS=js GOARCH=wasm CGO_ENABLED=0 go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./cmd/phase2wasm
+```
+
+Run the Rust interoperability tests from this repository root. The WASM
+test uses Node.js with Web Crypto.
+
+```sh
+cargo test --manifest-path ffi/Cargo.toml --features phase2-test,phase2-wasm --test phase2 -- --include-ignored
+```
+
 ## Requirements
 
-- [Go (1.19+)](https://go.dev/doc/install)
+- [Go](https://go.dev/doc/install) with the toolchain version specified in `go.mod` (currently 1.26.8)
 
 ## Benchmark
 

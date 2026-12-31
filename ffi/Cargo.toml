@@ -10,3 +10,7 @@ libc = "*"
 gobuild = "0.1.0-alpha.1"
 bindgen = "0.69.4"
 anyhow = "*"
+
+[features]
+phase2-wasm = []
+phase2-test = []

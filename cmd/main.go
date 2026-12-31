@@ -12,6 +12,7 @@ import "C"
 import (
 	"fmt"
 	"os"
+	"unsafe"
 
 	"github.com/cf/gnark-plonky2-verifier/worker"
 )
@@ -252,4 +253,48 @@ func VerifyGroth16Phase2(directory, ptau, r1cs *C.char) *C.char {
 //export ExportGroth16Phase2
 func ExportGroth16Phase2(directory, ptau, r1cs, output *C.char) *C.char {
     return phase2Result(func() error { return worker.CeremonyExport(C.GoString(directory), C.GoString(ptau), C.GoString(r1cs), C.GoString(output)) })
+}
+
+// Phase 2 buffers are borrowed for this call only. The caller owns the
+// output allocation as well as the input. No Go pointers cross the ABI.
+func phase2Input(data *C.uchar, size C.size_t) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(data)), size)
+}
+
+func phase2Output(raw []byte, out *C.uchar, capacity C.size_t, written *C.size_t) error {
+	if out == nil || written == nil || C.size_t(len(raw)) > capacity {
+		return fmt.Errorf("insufficient Phase 2 output buffer")
+	}
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(out)), len(raw)), raw)
+	*written = C.size_t(len(raw))
+	return nil
+}
+
+//export ValidatePhase2
+func ValidatePhase2(data *C.uchar, size C.size_t, initial C.int) *C.char {
+	return phase2Result(func() error {
+		return worker.ValidatePhase2(phase2Input(data, size), initial != 0)
+	})
+}
+
+//export ContributePhase2
+func ContributePhase2(data *C.uchar, size C.size_t, out *C.uchar, capacity C.size_t, written *C.size_t) *C.char {
+	return phase2Result(func() error {
+		if out == nil || written == nil {
+			return fmt.Errorf("missing Phase 2 output buffer")
+		}
+		raw, err := worker.ContributePhase2Into(phase2Input(data, size), phase2Input(out, capacity))
+		if err != nil {
+			return err
+		}
+		*written = C.size_t(len(raw))
+		return nil
+	})
+}
+
+//export VerifyPhase2
+func VerifyPhase2(data *C.uchar, size C.size_t, response *C.uchar, length C.size_t) *C.char {
+	return phase2Result(func() error {
+		return worker.VerifyPhase2(phase2Input(data, size), phase2Input(response, length))
+	})
 }

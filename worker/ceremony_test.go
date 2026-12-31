@@ -506,6 +506,51 @@ func TestCeremonyVerifyRejectsDegenerateContributions(t *testing.T) {
 	}
 }
 
+func TestCeremonyEncodingComparison(t *testing.T) {
+	raw := phase2Encoding("abcdef")
+	if n, err := raw.Write([]byte("abc")); err != nil || n != 3 {
+		t.Fatalf("matching prefix: %d, %v", n, err)
+	}
+	for _, wrong := range []string{"deg", "defg"} {
+		if _, err := raw.Write([]byte(wrong)); err == nil {
+			t.Fatal("accepted mismatched or oversized encoding")
+		}
+	}
+	if _, err := raw.Write([]byte("def")); err != nil || len(raw) != 0 {
+		t.Fatal("canonical encoding did not consume the input exactly")
+	}
+}
+
+func TestCeremonyContributeReusesBuffer(t *testing.T) {
+	_, _, dir := buildCeremonyToyTranscript(t, t.TempDir())
+	input, err := os.ReadFile(filepath.Join(dir, ceremonyChallengeName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := len(input) + 32
+	buf := make([]byte, size)
+	for i := 0; i < 2; i++ {
+		copy(buf, input)
+		if _, err := ContributePhase2Into(input, buf[:0:size-1]); err == nil {
+			t.Fatal("accepted a short output buffer")
+		}
+		if !bytes.Equal(buf[:len(input)], input) {
+			t.Fatal("short buffer was modified")
+		}
+		response, err := ContributePhase2Into(buf[:len(input)], buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(response) != size || &response[0] != &buf[0] {
+			t.Fatal("response did not reuse the provided buffer")
+		}
+		if err := VerifyPhase2(input, response); err != nil {
+			t.Fatal(err)
+		}
+		input = bytes.Clone(response)
+	}
+}
+
 func TestCeremonyContributeProtectsOutputs(t *testing.T) {
 	dir := t.TempDir()
 	_, _, transcriptDir := buildCeremonyToyTranscript(t, dir)
@@ -531,8 +576,13 @@ func TestCeremonyContributeProtectsOutputs(t *testing.T) {
 		t.Fatal("contribute accepted a hardlink response resolving to the challenge")
 	}
 
-	if _, err := CeremonyContribute(challengePath, responsePath); err != nil {
+	receipt, err := CeremonyContribute(challengePath, responsePath)
+	if err != nil {
 		t.Fatal(err)
+	}
+	digest, _, err := sha256File(responsePath)
+	if err != nil || digest != receipt.ResponseSha256 {
+		t.Fatalf("streamed response digest differs from the file: %v", err)
 	}
 	if _, err := os.Stat(responsePath + ceremonyReceiptSuffix); err != nil {
 		t.Fatalf("contribution receipt is missing: %v", err)
@@ -641,7 +691,7 @@ func TestCeremonyInspectPtauRejectsNeutralParameters(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = CeremonyInspectPtau(neutralSplice, "", power)
-	if err == nil || !strings.Contains(err.Error(), "invalid G1 point in section 2 at 5") {
+	if err == nil || !strings.Contains(err.Error(), "section 2: point 5: invalid G1 point") {
 		t.Fatalf("single neutral tau power accepted or wrong error: %v", err)
 	}
 }
